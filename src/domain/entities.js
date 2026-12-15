@@ -5,7 +5,7 @@ class Entity {
 }
 
 class User extends Entity {
-  static fields = ['user_id', 'name', 'email', 'password_hash', 'role', 'age', 'phone', 'city', 'share_phone_with_invitees'];
+  static fields = ['user_id', 'name', 'email', 'password_hash', 'role', 'age', 'phone', 'city', 'share_phone_with_invitees', 'email_verified_at', 'password_changed_at'];
   toJSON() { const { password_hash, ...safe } = this; return safe; }
 }
 class VendorProfile extends Entity { static fields = ['vendor_id', 'business_name', 'description', 'business_location']; }

@@ -42,7 +42,27 @@ async function update(id, userId, data) {
   const allowed = ['name', 'event_type', 'event_date', 'start_time', 'duration_hours', 'attendee_count', 'budget', 'status'];
   const updates = allowed.filter(key => Object.prototype.hasOwnProperty.call(data, key));
   if (!updates.length) throw new AppError(400, 'No supported fields supplied');
-  const updated = await events.updateWhere(id, Object.fromEntries(updates.map(key => [key, data[key]])), { host_id: userId });
+  const candidate = { ...(previous || {}), ...Object.fromEntries(updates.map(key => [key, data[key]])) };
+  const completeEvent = ['name', 'event_type', 'event_date', 'start_time', 'duration_hours', 'attendee_count', 'budget'].every(key => candidate[key] != null);
+  if (completeEvent) {
+    const validation = Event.validate(candidate);
+    if (validation) throw new AppError(400, validation);
+  } else {
+    if (updates.includes('name') && (!String(data.name).trim() || String(data.name).length > 160)) throw new AppError(400, 'name must be between 1 and 160 characters');
+    if (updates.includes('event_type') && (!String(data.event_type).trim() || String(data.event_type).length > 80)) throw new AppError(400, 'event_type must be between 1 and 80 characters');
+    if (updates.includes('duration_hours') && (!Number.isFinite(Number(data.duration_hours)) || Number(data.duration_hours) <= 0)) throw new AppError(400, 'duration_hours must be positive');
+    if (updates.includes('attendee_count') && (!Number.isInteger(Number(data.attendee_count)) || Number(data.attendee_count) <= 0)) throw new AppError(400, 'attendee_count must be a positive integer');
+    if (updates.includes('budget') && (!Number.isFinite(Number(data.budget)) || Number(data.budget) < 0)) throw new AppError(400, 'budget must be non-negative');
+  }
+  if (updates.includes('status') && !['PLANNED', 'ACTIVE', 'COMPLETED', 'CANCELLED'].includes(candidate.status)) throw new AppError(400, 'status is invalid');
+  const normalized = {
+    ...Object.fromEntries(updates.map(key => [key, candidate[key]])),
+    ...(updates.includes('name') ? { name: String(candidate.name).trim() } : {}),
+    ...(updates.includes('duration_hours') ? { duration_hours: Number(candidate.duration_hours) } : {}),
+    ...(updates.includes('attendee_count') ? { attendee_count: Number(candidate.attendee_count) } : {}),
+    ...(updates.includes('budget') ? { budget: Number(candidate.budget) } : {})
+  };
+  const updated = await events.updateWhere(id, normalized, { host_id: userId });
   if (!updated) throw new AppError(404, 'Event not found');
   const dateChanged = updates.includes('event_date') && String(previous?.event_date).slice(0, 10) !== String(data.event_date).slice(0, 10);
   const timeChanged = updates.includes('start_time') && String(previous?.start_time).slice(0, 8) !== String(data.start_time).slice(0, 8);

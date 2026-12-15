@@ -1,5 +1,6 @@
 const { queries, availabilitySlots } = require('../repositories');
 const AppError = require('../utils/appError');
+const marketplaceCache = require('./marketplace-cache');
 
 function validateRange(start, end) {
   const from = new Date(start);
@@ -25,6 +26,7 @@ async function create(userId, data) {
     throw new AppError(409, 'This time overlaps a confirmed booking and cannot be blocked');
   const slot = await availabilitySlots.create({ venue_id: venueId, offering_id: offeringId,
     start_datetime: data.start_datetime, end_datetime: data.end_datetime, availability_status: status });
+  marketplaceCache.clear();
   return slot;
 }
 
@@ -44,7 +46,9 @@ async function update(userId, id, data) {
     if (await queries.confirmedBookingOverlaps(field, resourceId, changes.start_datetime ?? current.start_datetime, changes.end_datetime ?? current.end_datetime))
       throw new AppError(409, 'This time overlaps a confirmed booking and cannot be blocked');
   }
-  return availabilitySlots.update(id, changes);
+  const slot = await availabilitySlots.update(id, changes);
+  marketplaceCache.clear();
+  return slot;
 }
 
 async function remove(userId, id) {
@@ -55,6 +59,7 @@ async function remove(userId, id) {
   if (await queries.confirmedBookingOverlaps(field, resourceId, slot.start_datetime, slot.end_datetime))
     throw new AppError(409, 'This time slot covers a confirmed booking and cannot be removed');
   await availabilitySlots.delete(id);
+  marketplaceCache.clear();
   return { message: 'Availability slot removed' };
 }
 

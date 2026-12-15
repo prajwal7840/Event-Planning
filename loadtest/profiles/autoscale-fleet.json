@@ -1,0 +1,17 @@
+{
+  "name": "Autoscaler behaviour check",
+  "environment": "managed-fleet",
+  "durationSeconds": 300,
+  "maxVus": 700,
+  "warmupSeconds": 0,
+  "rampUpSeconds": 120,
+  "rampDownSeconds": 10,
+  "thinkTime": { "minMs": 300, "maxMs": 1500 },
+  "pacing": { "minRequestGapMs": 100 },
+  "thresholds": { "p95Ms": 0, "p99Ms": 0, "errorRatePct": 100, "timeoutRatePct": 100, "minRps": 0 },
+  "safety": { "abortErrorRatePct": 100, "abortAfterSeconds": 30 },
+  "breakpoint": { "enabled": false },
+  "cpuStop": { "enabled": true, "limitPct": 80, "holdSeconds": 1 },
+  "scale": { "autoscale": true, "minInstances": 1, "maxInstances": 4, "targetLoadPct": 80, "sustainSeconds": 2, "scaleInBelowPct": 30, "scaleInAfterSeconds": 30 },
+  "data": { "hosts": 60, "vendors": 25, "invitees": 40, "eventsPerHost": 3 }
+}

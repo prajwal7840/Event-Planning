@@ -14,6 +14,7 @@ const budget = require('../src/services/budget.service');
 const notifications = require('../src/services/notification.service');
 const availability = require('../src/services/availability.service');
 const expenses = require('../src/services/expense.service');
+const marketplaceCache = require('../src/services/marketplace-cache');
 const { authenticate, allowRoles } = require('../src/middleware/auth');
 const { notFound, errorHandler } = require('../src/middleware/errors');
 const BaseRepository = require('../src/repositories/base.repository');
@@ -33,6 +34,7 @@ afterEach(() => {
   originals.clear();
   delete process.env.JWT_SECRET;
   delete process.env.NODE_ENV;
+  marketplaceCache.clear();
 });
 
 test('domain entities map rows, hide password hashes, and validate domain inputs', () => {
@@ -197,6 +199,19 @@ test('marketplace operations validate and normalize vendor data', async () => {
   await marketplace.saveVendorProfile(9, { business_name:'Updated' }); assert.deepEqual(calls[3][0], 9);
 });
 
+test('public marketplace searches are shared safely and listing changes invalidate cached results', async () => {
+  let venueReads = 0;
+  stub(repositories.queries, 'searchVenues', async () => [{ venue_id: ++venueReads, name:'Hall' }]);
+  stub(repositories.venues, 'create', async value => ({ venue_id:3, ...value }));
+  const first = await marketplace.searchVenues({ location:'Amravati', max_price:'1000' });
+  first[0].name = 'Changed by caller';
+  const second = await marketplace.searchVenues({ max_price:1000, location:'Amravati' });
+  assert.equal(venueReads, 1); assert.equal(second[0].name, 'Hall');
+  await marketplace.createVenue(9, { name:'New Hall', address:'Road', capacity:20, base_price:100 });
+  await marketplace.searchVenues({ location:'Amravati', max_price:1000 });
+  assert.equal(venueReads, 2);
+});
+
 test('invitation, budget, and notification services cover success and not-found paths', async () => {
   const calls=[];
   stub(repositories.queries, 'hostOwnsEvent', async () => true);
@@ -297,7 +312,7 @@ test('auth middleware, error middleware, and async wrapper forward outcomes', as
   assert.equal(status,401); assert.match(body.message,/required/);
   process.env.JWT_SECRET='01234567890123456789012345678901';
   stub(repositories.queries, 'findUserById', async id=>({ user_id:id, role:'HOST' }));
-  const token=require('jsonwebtoken').sign({ sub:'1' }, process.env.JWT_SECRET);
+  const token=require('jsonwebtoken').sign({ sub:'1' }, process.env.JWT_SECRET, { algorithm:'HS256', audience:'gather-api', issuer:'gather-api' });
   await authenticate({ headers:{ authorization:`Bearer ${token}` } }, res, err=>forwarded=err);
   assert.equal(forwarded, undefined);
   const req={ user:{ role:'VENDOR' } }; allowRoles('HOST')(req,res,err=>forwarded=err); assert.equal(forwarded.status,403);
@@ -348,6 +363,7 @@ test('event recommendations use the event requirements and reminders notify once
   assert.equal(result.message, null);
   await assert.rejects(marketplace.recommendForEvent(6, 4), { status:404 });
   stub(repositories.queries, 'searchVenues', async () => []);
+  marketplaceCache.clear();
   assert.match((await marketplace.recommendForEvent(5, 4)).message, /No venues/);
 
   const reminders = require('../src/services/reminder.service');
@@ -361,4 +377,98 @@ test('event recommendations use the event requirements and reminders notify once
   assert.equal(sent[0][0], 8);
   assert.equal(sent[0][2], 'EVENT_REMINDER');
   assert.equal(reminders.startReminderScheduler(0), null);
+});
+
+test('production config accepts a complete secure setup and rejects weak secrets', () => {
+  const { getConfig } = require('../src/config/env');
+  const secure = { NODE_ENV: 'production', JWT_SECRET: 'x'.repeat(48), DB_USER: 'gather_app', DB_PASSWORD: 'p'.repeat(32), DB_SSL: 'true',
+    DB_SSL_CA_FILE: '/etc/gather/mysql-ca.pem', CLIENT_ORIGIN: 'https://gather.example', APP_BASE_URL: 'https://gather.example',
+    HEALTHCHECK_TOKEN: 'h'.repeat(32), RESEND_API_KEY: 're_test', INVITATION_FROM_EMAIL: 'hello@gather.example', ACCOUNT_SECURITY_SCHEMA_VERSION: '7', HOST: '127.0.0.1' };
+  const saved = Object.fromEntries(Object.keys(secure).map(key => [key, process.env[key]]));
+  try {
+    Object.assign(process.env, secure);
+    assert.equal(getConfig().host, '127.0.0.1');
+    process.env.JWT_SECRET = 'short';
+    assert.throws(() => getConfig(), /JWT_SECRET must be at least 32 characters/);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
+});
+
+test('plan-from-a-sentence parser extracts event fields without any AI service', async () => {
+  const { parseEventDescription, draftEventPlan } = require('../src/services/event-plan.service');
+  const saturday = new Date('2026-10-31T10:00:00Z');
+  assert.deepEqual(parseEventDescription("Sam's 30th birthday next Saturday at 7pm, 40 people, $2,000 budget, 5 hours", saturday),
+    { name: "Sam's 30th Birthday", event_type: 'Birthday', event_date: '2026-11-07', start_time: '19:00', duration_hours: 5, attendee_count: 40, budget: 2000 });
+  assert.deepEqual(parseEventDescription('conference on Dec 3 at 09:00, all day, 200 attendees, budget of 15,000 dollars', saturday),
+    { name: 'Conference', event_type: 'Conference', event_date: '2026-12-03', start_time: '09:00', duration_hours: 8, attendee_count: 200, budget: 15000 });
+  assert.equal(parseEventDescription('birthday in March', saturday).event_date, '2027-03-06');
+  assert.equal(parseEventDescription('party on 31 February', saturday).event_date, undefined);
+  assert.deepEqual(parseEventDescription('write me a poem about cats', saturday), {});
+  assert.deepEqual(parseEventDescription('Priya ki mehendi on 14/02/2027 at 4pm, 150 guests, budget 2.5 lakh', saturday),
+    { name: 'Mehendi', event_type: 'Mehendi', event_date: '2027-02-14', start_time: '16:00', attendee_count: 150, budget: 250000 });
+  assert.equal(parseEventDescription('griha pravesh puja, Rs 1,50,000', saturday).budget, 150000);
+  assert.equal(parseEventDescription('griha pravesh puja, Rs 1,50,000', saturday).event_type, 'Griha Pravesh');
+  assert.equal(parseEventDescription('sangeet night, ₹2 crore', saturday).budget, 20000000);
+  const saved = process.env.PLAN_DRAFT_AI;
+  delete process.env.PLAN_DRAFT_AI;
+  try {
+    const result = await draftEventPlan('wedding for 120 guests tomorrow evening', saturday);
+    assert.equal(result.source, 'rules');
+    assert.deepEqual(result.missing, ['duration_hours', 'budget']);
+    await assert.rejects(draftEventPlan('   '), /Describe your event/);
+    await assert.rejects(draftEventPlan('x'.repeat(301)), /under 300 characters/);
+  } finally { if (saved !== undefined) process.env.PLAN_DRAFT_AI = saved; }
+});
+
+test('registration removes the account when the verification email fails, and sign-in resends the link', async () => {
+  const emailService = require('../src/services/email.service');
+  process.env.JWT_SECRET = '01234567890123456789012345678901';
+  process.env.REQUIRE_EMAIL_VERIFICATION = 'true';
+  const deleted = [];
+  let emailFails = true;
+  stub(repositories.users, 'create', async value => ({ user_id: 31, ...value }));
+  stub(repositories.users, 'delete', async id => { deleted.push(id); return true; });
+  stub(repositories.queries, 'createAccountToken', async () => {});
+  stub(emailService, 'sendAccountEmail', async () => { if (emailFails) throw new Error('API key is invalid'); return { sent: true }; });
+  try {
+    await assert.rejects(auth.register({ name: 'New', email: 'new@test.io', password: 'StrongPass123!', role: 'HOST', age: 30 }),
+      error => error.status === 503 && error.expose === true && /verification email/.test(error.message));
+    assert.deepEqual(deleted, [31]);
+    const passwordHash = await require('bcryptjs').hash('StrongPass123!', 4);
+    stub(repositories.queries, 'findUserByEmail', async email => ({ user_id: 31, name: 'New', email, role: 'HOST', password_hash: passwordHash, email_verified_at: null }));
+    emailFails = false;
+    await assert.rejects(auth.login({ email: 'new@test.io', password: 'StrongPass123!' }), error => error.status === 403 && /new verification link/.test(error.message));
+    emailFails = true;
+    await assert.rejects(auth.login({ email: 'new@test.io', password: 'StrongPass123!' }), error => error.status === 403 && !/new verification link/.test(error.message));
+  } finally { delete process.env.REQUIRE_EMAIL_VERIFICATION; }
+});
+
+test('email can be sent through SMTP (e.g. Gmail) instead of Resend, and production accepts either', async () => {
+  const nodemailer = require('nodemailer');
+  const emailService = require('../src/services/email.service');
+  const { getConfig } = require('../src/config/env');
+  const env = { SMTP_HOST: 'smtp.gmail.com', SMTP_PORT: '465', SMTP_USER: 'host@gmail.com', SMTP_PASSWORD: 'app-password', INVITATION_FROM_EMAIL: 'Gather <host@gmail.com>' };
+  const saved = Object.fromEntries([...Object.keys(env), 'RESEND_API_KEY'].map(key => [key, process.env[key]]));
+  const sent = [];
+  let transportOptions;
+  stub(nodemailer, 'createTransport', options => { transportOptions = options; return { sendMail: async mail => { sent.push(mail); return {}; } }; });
+  try {
+    Object.assign(process.env, env);
+    delete process.env.RESEND_API_KEY;
+    assert.deepEqual(await emailService.sendAccountEmail('guest@example.com', 'Verify', 'text', '<p>html</p>'), { configured: true, sent: true });
+    assert.equal(transportOptions.secure, true);
+    assert.deepEqual(transportOptions.auth, { user: 'host@gmail.com', pass: 'app-password' });
+    assert.equal(sent[0].from, 'Gather <host@gmail.com>');
+    assert.deepEqual(sent[0].to, ['guest@example.com']);
+    process.env.NODE_ENV = 'production';
+    Object.assign(process.env, { JWT_SECRET: 'x'.repeat(48), DB_USER: 'gather_app', DB_PASSWORD: 'p'.repeat(32), DB_SSL: 'true', DB_SSL_CA_FILE: '/ca.pem',
+      CLIENT_ORIGIN: 'https://g.example', APP_BASE_URL: 'https://g.example', HEALTHCHECK_TOKEN: 'h'.repeat(32), ACCOUNT_SECURITY_SCHEMA_VERSION: '7' });
+    assert.doesNotThrow(() => getConfig());
+    delete process.env.SMTP_PASSWORD;
+    assert.throws(() => getConfig(), /email delivery/);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    for (const key of ['DB_USER', 'DB_PASSWORD', 'DB_SSL', 'DB_SSL_CA_FILE', 'CLIENT_ORIGIN', 'APP_BASE_URL', 'HEALTHCHECK_TOKEN', 'ACCOUNT_SECURITY_SCHEMA_VERSION']) delete process.env[key];
+  }
 });

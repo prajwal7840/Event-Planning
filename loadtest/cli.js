@@ -68,7 +68,8 @@ async function main() {
   console.log(`\nRun ${final.id}: ${final.state}${final.stateReason ? ` (${final.stateReason})` : ''}; thresholds: ${final.thresholdStatus || 'n/a'}`);
   if (final.headline) console.log(`Requests ${final.headline.requests}, ${final.headline.avgRps} req/s, p95 ${final.headline.p95} ms, error rate ${final.headline.errorRatePct}%, peak users ${final.headline.peakVus}`);
   console.log(`Report: ${storage.reportPath(meta.id, 'report.html')}`);
-  process.exit(final.state === 'completed' ? 0 : 1);
+  const expectedCpuStop = final.state === 'aborted' && String(final.stateReason || '').startsWith('CPU safety stop:');
+  process.exit(final.state === 'completed' || expectedCpuStop ? 0 : 1);
 }
 
 main().catch(error => { console.error(error.message); process.exit(2); });

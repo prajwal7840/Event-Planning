@@ -1,6 +1,5 @@
 (() => {
   const state = {
-    token: localStorage.getItem('gather_token'),
     user: readUser(),
     authMode: 'login',
     view: 'home',
@@ -34,7 +33,7 @@
   let toastTimer;
 
   function readUser() {
-    try { return JSON.parse(localStorage.getItem('gather_user') || 'null'); }
+    try { return JSON.parse(sessionStorage.getItem('gather_user') || 'null'); }
     catch { return null; }
   }
 
@@ -47,8 +46,8 @@
 
   async function refreshNotificationBadge() {
     const trigger = $('#notification-trigger');
-    trigger.classList.toggle('hidden', !state.user || !state.token);
-    if (!state.user || !state.token) return;
+    trigger.classList.toggle('hidden', !state.user);
+    if (!state.user) return;
     try {
       const items = await api('/api/notifications');
       const unread = Array.isArray(items) ? items.filter(item => !item.is_read).length : 0;
@@ -93,7 +92,6 @@
   async function api(url, options = {}) {
     const headers = {
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
       ...options.headers
     };
     const response = await fetch(url, { ...options, headers });
@@ -173,16 +171,13 @@
     return mode === 'venues' ? 'wedding-table' : 'dining-plate';
   }
 
-  function setUser(user, token) {
+  function setUser(user) {
     state.user = user;
-    state.token = token;
     state.events = [];
     if (user) {
-      localStorage.setItem('gather_user', JSON.stringify(user));
-      localStorage.setItem('gather_token', token);
+      sessionStorage.setItem('gather_user', JSON.stringify(user));
     } else {
-      localStorage.removeItem('gather_user');
-      localStorage.removeItem('gather_token');
+      sessionStorage.removeItem('gather_user');
     }
     renderProfile();
     renderEvents();
@@ -284,7 +279,7 @@
     const container = $('#event-list');
     state.events = [];
     renderBudgetMessage();
-    if (!state.token || !state.user) {
+    if (!state.user) {
       container.innerHTML = `<div class="empty-state"><div class="empty-icon" aria-hidden="true">g</div><strong>Your plans will live here</strong><p>Sign in to see your events or start a new one.</p><button class="button button-primary" id="empty-auth" type="button">Get started <span aria-hidden="true">&rarr;</span></button></div>`;
       $('#empty-auth').addEventListener('click', () => openAuth('login'));
       return;
@@ -1076,7 +1071,7 @@
         try {
           const result = await api('/api/auth/role', { method: 'PATCH', body: JSON.stringify({ role: requestedRole }) });
           state.view = 'home';
-          setUser(result.user, state.token);
+          setUser(result.user);
           $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === 'home'));
           $('#crumb-current').textContent = 'Overview';
           dialog.close();
@@ -1115,9 +1110,11 @@
   }
 
   $$('.auth-tab').forEach(tab => tab.addEventListener('click', () => setAuthMode(tab.dataset.authMode)));
-  $('#auth-action').addEventListener('click', () => state.user
-    ? (setUser(null, null), showToast('You are signed out. See you soon.'))
-    : openAuth('login'));
+  $('#auth-action').addEventListener('click', async () => {
+    if (!state.user) return openAuth('login');
+    try { await api('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) }); }
+    finally { setUser(null); showToast('You are signed out. See you soon.'); }
+  });
   $('#user-chip').addEventListener('click', openRoleSwitcher);
   $('#notification-trigger').addEventListener('click', openNotifications);
   $('#empty-auth').addEventListener('click', () => openAuth('login'));
@@ -1135,7 +1132,10 @@
     try {
       if (mode === 'register') {
         const result = await api('/api/auth/register', { method: 'POST', body: JSON.stringify(body) });
-        setUser(result.user, result.token);
+        if (/check your email/i.test(result.message || '')) {
+          authModal.close(); showToast(result.message); return;
+        }
+        setUser(result.user);
         authModal.close();
         showToast(`Account created. Welcome, ${result.user.name.split(' ')[0]}!`);
       } else {
@@ -1143,7 +1143,7 @@
           method: 'POST',
           body: JSON.stringify({ email: body.email, password: body.password })
         });
-        setUser(result.user, result.token);
+        setUser(result.user);
         authModal.close();
         showToast(`Welcome, ${result.user.name.split(' ')[0]}!`);
       }
@@ -1171,9 +1171,47 @@
       await api('/api/events', { method: 'POST', body: JSON.stringify(payload) });
       eventModal.close();
       formElement.reset();
+      $$('#event-form input').forEach(input => input.classList.remove('is-filled'));
+      $('#plan-assist-text').value = '';
       showToast('Your event is on its way.');
       renderEvents();
     } catch (error) { showFormError('#event-error', error.message); }
+  });
+
+  const PLAN_FIELD_LABELS = { name: 'name', event_type: 'occasion', event_date: 'date', start_time: 'start time', attendee_count: 'guests', budget: 'budget', duration_hours: 'hours' };
+  $('#plan-assist-fill').addEventListener('click', async () => {
+    const button = $('#plan-assist-fill');
+    const status = $('#plan-assist-status');
+    const text = $('#plan-assist-text').value.trim();
+    status.classList.remove('is-error');
+    if (!text) {
+      status.textContent = 'Write a sentence about your event first.';
+      status.classList.add('is-error');
+      return;
+    }
+    button.disabled = true;
+    status.textContent = 'Reading your description...';
+    try {
+      const local = new Date();
+      const today = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`;
+      const { draft, missing } = await api('/api/events/plan-draft', { method: 'POST', body: JSON.stringify({ text, today }) });
+      const filled = Object.keys(draft);
+      $$('#event-form input').forEach(input => input.classList.remove('is-filled'));
+      filled.forEach(field => {
+        const input = $(`#event-form [name="${field}"]`);
+        if (input) { input.value = draft[field]; input.classList.add('is-filled'); }
+      });
+      if (!filled.length) {
+        status.textContent = 'We could not find event details in that. Try something like "birthday for 30 people on 12 March at 7pm".';
+        status.classList.add('is-error');
+      } else {
+        const todo = missing.filter(field => field !== 'duration_hours' || !$('#event-form [name="duration_hours"]').value).map(field => PLAN_FIELD_LABELS[field]);
+        status.textContent = `Filled ${filled.length} field${filled.length === 1 ? '' : 's'}.${todo.length ? ` Still to add: ${todo.join(', ')}.` : ''} Check everything before saving.`;
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      status.classList.add('is-error');
+    } finally { button.disabled = false; }
   });
 
   $('#booking-event').addEventListener('change', event => {
@@ -1402,6 +1440,7 @@
   }).format(new Date());
   renderProfile();
   renderEvents();
+  api('/api/auth/profile').then(profile => setUser(profile)).catch(() => setUser(null));
   const intent = new URLSearchParams(window.location.search).get('intent');
   if (intent) window.setTimeout(() => {
     if (intent === 'signin') openAuth('login');

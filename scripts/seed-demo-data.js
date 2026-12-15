@@ -1,4 +1,5 @@
 require('dotenv').config();
+if (process.env.NODE_ENV === 'production') throw new Error('Demo data is disabled in production');
 
 const bcrypt = require('bcryptjs');
 const mysql = require('mysql2/promise');

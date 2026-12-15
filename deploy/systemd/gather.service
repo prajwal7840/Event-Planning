@@ -1,0 +1,43 @@
+[Unit]
+Description=Gather event planning API
+Wants=network-online.target mysqld.service
+After=network-online.target mysqld.service
+
+[Service]
+Type=simple
+User=gather
+Group=gather
+WorkingDirectory=/opt/gather/current
+# Non-secret, deployment-specific values (domain, DB name). Secrets are loaded by gather-start from AWS at startup.
+EnvironmentFile=/etc/gather/gather.env
+Environment=HOME=/run/gather
+RuntimeDirectory=gather
+RuntimeDirectoryMode=0700
+ExecStart=/opt/gather/bin/gather-start
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+# Hardening: the app writes no files and only needs outbound TCP (MySQL, AWS, Resend).
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,7 @@
 const { queries } = require('../repositories');
 const Booking = require('../domain/entities').Booking;
 const AppError = require('../utils/appError');
+const marketplaceCache = require('./marketplace-cache');
 
 async function list(user, when) {
   if (!['HOST', 'VENDOR'].includes(user.role)) throw new AppError(403, 'Invitees cannot view bookings');
@@ -28,6 +29,7 @@ async function create(userId, data) {
   assertWithinCapacity(await queries.getCapacityCheck({ eventId: event_id, venueId: venue_id || null, offeringId: offering_id || null }));
   const bookingId = await queries.createBooking({ event_id, venue_id: venue_id || null, offering_id: offering_id || null, start_datetime, end_datetime,
     agreed_price: agreed_price == null ? null : Number(agreed_price) });
+  marketplaceCache.clear();
   await queries.notifyBookingParties(bookingId, 'HOST', 'requested');
   return bookingId;
 }
@@ -43,6 +45,7 @@ async function confirm(user, id, agreedPrice = null) {
   const booking = await queries.getBookingContacts(id);
   const oldLocation = booking ? await queries.getConfirmedEventLocation(booking.event_id) : null;
   await queries.confirmBooking(id, agreedPrice == null ? null : Number(agreedPrice));
+  marketplaceCache.clear();
   await queries.notifyBookingParties(id, user.role, 'confirmed');
   if (booking?.venue_id && oldLocation !== await queries.getConfirmedEventLocation(booking.event_id))
     await queries.notifyEventInvitees(booking.event_id, 'The venue for your invitation has changed. Open the invitation to see its current location.');
@@ -56,6 +59,7 @@ async function cancel(user, id) {
   if (['CANCELLED', 'REJECTED'].includes(b.status)) throw new AppError(400, 'Booking is already closed');
   const oldLocation = b.venue_vendor_id != null ? await queries.getConfirmedEventLocation(b.event_id) : null;
   await queries.updateBookingStatus(id, 'CANCELLED');
+  marketplaceCache.clear();
   await queries.notifyBookingParties(id, user.role, 'cancelled');
   if (b.venue_vendor_id != null && oldLocation !== await queries.getConfirmedEventLocation(b.event_id))
     await queries.notifyEventInvitees(b.event_id, 'The venue for your invitation has changed. Open the invitation to see its current location.');
@@ -76,6 +80,7 @@ async function updatePending(user, id, data) {
   if (changes.agreed_price != null && (!Number.isFinite(changes.agreed_price) || changes.agreed_price < 0)) throw new AppError(400, 'agreed_price must be non-negative');
   if (!Object.keys(changes).length) throw new AppError(400, 'Provide a new time or agreed price');
   if (!await queries.updatePendingBookingForHost(id, user.user_id, changes)) throw new AppError(409, 'Booking could not be updated');
+  marketplaceCache.clear();
   await queries.notifyBookingParties(id, 'HOST', 'updated');
   return { message: 'Pending booking request updated' };
 }
@@ -85,6 +90,7 @@ async function reject(userId, id) {
   if (![b.venue_vendor_id, b.offering_vendor_id].some(value => Number(value) === Number(userId))) throw new AppError(403, 'This booking does not belong to your listing');
   if (b.status !== 'PENDING') throw new AppError(400, 'Only pending bookings can be rejected');
   await queries.updateBookingStatus(id, 'REJECTED');
+  marketplaceCache.clear();
   await queries.notifyBookingParties(id, 'VENDOR', 'rejected');
 }
 

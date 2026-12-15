@@ -1,6 +1,7 @@
 const { queries } = require('../repositories');
+const { getConfig } = require('../config/env');
 
-async function sendDueReminders(hoursAhead = Number(process.env.REMINDER_HOURS_AHEAD || 24)) {
+async function sendDueReminders(hoursAhead = getConfig().reminders.hoursAhead) {
   const due = await queries.findDueReminders(hoursAhead);
   let sent = 0;
   for (const reminder of due) {
@@ -12,7 +13,8 @@ async function sendDueReminders(hoursAhead = Number(process.env.REMINDER_HOURS_A
   return { sent };
 }
 
-function startReminderScheduler(intervalMinutes = Number(process.env.REMINDER_INTERVAL_MINUTES || 60)) {
+function startReminderScheduler(intervalMinutes = getConfig().reminders.intervalMinutes) {
+  if (!getConfig().reminders.enabled) return null;
   if (!(intervalMinutes > 0)) return null;
   const run = () => sendDueReminders().catch(error => console.error('Reminder run failed:', error.message));
   run();

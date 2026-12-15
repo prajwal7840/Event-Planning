@@ -4,7 +4,7 @@
 'use strict';
 const http = require('node:http');
 const path = require('node:path');
-const { monitorEventLoopDelay } = require('node:perf_hooks');
+const { monitorEventLoopDelay, performance } = require('node:perf_hooks');
 
 const port = Number(process.env.LT_PROBE_PORT);
 if (port) {
@@ -47,6 +47,11 @@ if (port) {
   }
 
   http.createServer((req, res) => {
+    if (String(req.url).startsWith('/load')) { // stateless, cumulative counters: every caller computes its own deltas
+      const elu = performance.eventLoopUtilization(); const usage = process.cpuUsage();
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ at: Date.now(), eluIdle: elu.idle, eluActive: elu.active, cpuMicros: usage.user + usage.system }));
+    }
     sample().then(data => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)); })
       .catch(error => { res.statusCode = 500; res.end(JSON.stringify({ error: String(error.message) })); });
   }).listen(port, '127.0.0.1').unref();

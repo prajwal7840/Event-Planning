@@ -1,0 +1,4 @@
+# Files executed or read on the Linux server must keep LF line endings even with core.autocrlf=true.
+deploy/** text eol=lf
+*.sh text eol=lf
+db/*.sql text eol=lf

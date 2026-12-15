@@ -8,10 +8,11 @@ const mysql = require('mysql2/promise');
 const root = path.join(__dirname, '../..');
 const MYSQL_BIN = process.env.MYSQL_BIN || 'C:/Program Files/MySQL/MySQL Server 8.0/bin';
 const SOURCE_DB = process.env.DB_NAME || 'eventplanningdb';
-const TEST_DB = 'eventplanningdb_e2e';
+const TEST_DB = process.env.E2E_DB_NAME || 'eventplanningdb_e2e';
 const PORT = Number(process.env.E2E_PORT || 5055);
 const baseUrl = `http://localhost:${PORT}`;
 const dbConfig = { host: process.env.DB_HOST || 'localhost', port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USER || 'root', password: process.env.DB_PASSWORD || '' };
+let testDatabaseCreated = false;
 
 async function adminQuery(sql) {
   const conn = await mysql.createConnection(dbConfig);
@@ -20,14 +21,23 @@ async function adminQuery(sql) {
 
 async function createTestDatabase() {
   if (TEST_DB === SOURCE_DB) throw new Error('Refusing to use the real database as the test database');
-  await adminQuery(`DROP DATABASE IF EXISTS \`${TEST_DB}\``);
+  const conn = await mysql.createConnection(dbConfig);
+  try {
+    const [existing] = await conn.query('SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?', [TEST_DB]);
+    if (existing.length) throw new Error(`Refusing to overwrite existing test database: ${TEST_DB}`);
+  } finally { await conn.end(); }
   await adminQuery(`CREATE DATABASE \`${TEST_DB}\` CHARACTER SET utf8mb4`);
+  testDatabaseCreated = true;
   const env = { ...process.env, MYSQL_PWD: dbConfig.password };
   const common = `-h ${dbConfig.host} -P ${dbConfig.port} -u ${dbConfig.user}`;
   execSync(`"${MYSQL_BIN}/mysqldump" ${common} --no-data --routines --triggers --skip-comments ${SOURCE_DB} | "${MYSQL_BIN}/mysql" ${common} ${TEST_DB}`, { env, stdio: ['ignore', 'ignore', 'pipe'], shell: true });
 }
 
-async function dropTestDatabase() { await adminQuery(`DROP DATABASE IF EXISTS \`${TEST_DB}\``); }
+async function dropTestDatabase() {
+  if (!testDatabaseCreated) return;
+  await adminQuery(`DROP DATABASE \`${TEST_DB}\``);
+  testDatabaseCreated = false;
+}
 
 async function testDb() { return mysql.createConnection({ ...dbConfig, database: TEST_DB }); }
 

@@ -60,6 +60,10 @@ function assessComparability(baseline, current) {
   if (relDiff(sustain[0], sustain[1]) > 0.5) flag('caution', 'sustain', 'Sustained-load periods differ by more than 50%.', sustain[0], sustain[1]);
   if (relDiff(bc.rampUpSeconds, cc.rampUpSeconds) > 0.5) info('rampUp', 'Ramp-up durations differ; early-run latency may not line up.', bc.rampUpSeconds, cc.rampUpSeconds);
 
+  const sb = bc.scale || {}; const sc = cc.scale || {};
+  const fleetA = baseline.environment.type === 'managed-fleet'; const fleetB = current.environment.type === 'managed-fleet';
+  if (fleetA && fleetB && (Boolean(sb.autoscale) !== Boolean(sc.autoscale) || Number(sb.maxInstances) !== Number(sc.maxInstances) || Number(sb.minInstances) !== Number(sc.minInstances)))
+    flag('not_comparable', 'serverFleet', 'The server fleet was sized or scaled differently (autoscaling or the number of servers differ), so the two runs tested different infrastructure.', `${sb.minInstances}-${sb.maxInstances} servers, autoscale ${sb.autoscale}`, `${sc.minInstances}-${sc.maxInstances} servers, autoscale ${sc.autoscale}`);
   const mix = mixDistance(bc.roleMix, cc.roleMix);
   if (mix > 20) flag('not_comparable', 'roleMix', 'Role distribution differs by more than 20 percentage points.', bc.roleMix, cc.roleMix);
   else if (mix > 5) flag('caution', 'roleMix', 'Role distribution differs by more than 5 percentage points.', bc.roleMix, cc.roleMix);

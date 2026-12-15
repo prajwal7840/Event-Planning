@@ -66,6 +66,64 @@ function comparisonSection(cmp) {
   <p class="small muted">Tolerances: latency ±${cmp.rules.latencyPct}% (ignoring changes under ${cmp.rules.minAbsLatencyMs} ms), error rate ±${cmp.rules.errorRatePp} points, throughput −${cmp.rules.throughputDropPct}%. These are configurable defaults, not universal guarantees.</p>`;
 }
 
+
+// ---- breakpoint and fleet sections --------------------------------------------------------------------------------
+function breakpointSection(bundle) {
+  const b = bundle.breakpoint;
+  if (!b) return '';
+  const lim = b.limits;
+  const series = bundle.series || [];
+  const hit = b.breakpoint;
+  const good = b.lastHealthy;
+  const banner = hit
+    ? `<div class="note bad"><b>Breakpoint reached at about ${fmt(hit.vus, 0)} concurrent users</b> (${fmt(hit.rps, 0)} requests/s${hit.instances ? `, ${hit.instances} server${hit.instances === 1 ? '' : 's'}` : ''}).<br>${esc(hit.reasons.join('; '))}. The limit stayed broken for ${hit.sustainedSeconds} seconds (from ${fmtTime(hit.startedAtSecond)} into the test).${b.stoppedEarly ? ' The test was stopped automatically once the breakpoint was confirmed.' : ''}</div>`
+    : `<div class="note"><b>No breakpoint was reached.</b> The system stayed within p95 ≤ ${lim.p95Ms} ms and errors ≤ ${lim.errorRatePct}% up to ${fmt(bundle.peakVus, 0)} concurrent users, the most this test applied. The real limit is higher: raise the maximum users, shorten think time, or lengthen the ramp.</div>`;
+  const rows = [
+    ['Breakpoint (users when the limit broke and stayed broken)', hit ? `${fmt(hit.vus, 0)} users` : 'not reached'],
+    ['Last healthy level (the capacity you can promise)', good ? `${fmt(good.vus, 0)} users · ${fmt(good.rps, 0)} req/s · p95 ${ms(good.p95)} · ${good.instances || 1} server${(good.instances || 1) === 1 ? '' : 's'}` : 'no healthy window recorded'],
+    ['Peak throughput seen', `${fmt(b.peak.rps, 0)} req/s at ${fmt(b.peak.vus, 0)} users`],
+    ['Limits used', `p95 ≤ ${lim.p95Ms} ms and error rate ≤ ${lim.errorRatePct}%, judged over a rolling 5 s window with at least ${lim.minRequests} requests, holding for ${lim.sustainSeconds} s`]
+  ].map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('');
+  const markers = hit ? [{ x: hit.startedAtSecond, label: 'breakpoint' }] : [];
+  const charts = series.length ? `<div class="chart">${lineChart({ yTitle: 'Response time (ms)', yFormat: v => `${Math.round(v)}`, markers, series: [
+      { name: 'p95', color: COLORS.coral, data: series.map(p => [p.t, p.p95]) }, { name: `limit (${lim.p95Ms} ms)`, color: COLORS.red, dash: '5 4', width: 1.2, data: series.map(p => [p.t, lim.p95Ms]) }] })}</div>
+    <div class="chart">${lineChart({ yTitle: 'Users and requests per second', markers, series: [
+      { name: 'Concurrent users', color: COLORS.grey, dash: '5 4', data: series.map(p => [p.t, p.vus]) }, { name: 'Requests/s', color: COLORS.green, area: true, data: series.map(p => [p.t, p.requests]) }] })}</div>` : '';
+  return `<h2>Breakpoint</h2>${banner}<table><tbody>${rows}</tbody></table>${charts}
+<p class="small muted">Users are ramped up steadily, so each second's latency shows how the system behaves at that user count. A breach must hold for ${lim.sustainSeconds} s, so a brief spike is not mistaken for the limit.</p>`;
+}
+
+const EVENT_TEXT = { scale_out_triggered: 'Scale out triggered', instance_starting: 'Server starting', instance_in_rotation: 'Server in rotation', scale_in_started: 'Scale in: draining', instance_stopped: 'Server stopped',
+  at_maximum: 'At maximum servers', backend_ejected: 'Balancer removed a server', backend_restored: 'Balancer restored a server', instance_crashed: 'Server crashed', replacement_started: 'Replacing a missing server', autoscale_enabled: 'Autoscaling switched on', autoscale_disabled: 'Autoscaling switched off', instance_failed_to_start: 'Server failed to start' };
+
+function fleetSection(bundle) {
+  const f = bundle.fleet;
+  if (!f) return '';
+  const fs_ = bundle.fleetSeries || [];
+  const serve = f.timeToServeMs || [];
+  const rows = [
+    ['Autoscaling', f.autoscale ? `on: add a server when average load reaches ${f.targetLoadPct}% for ${f.sustainSeconds} s (${f.minInstances} to ${f.maxInstances} servers)` : `off: fixed at ${f.minInstances} server${f.minInstances === 1 ? '' : 's'}`],
+    ['Servers', `peak ${f.peakServers}, at the end ${f.finalServers}${f.reachedMaximum ? ' (hit the maximum while load was still high)' : ''}`],
+    ['Scale-out events', f.scaleOuts ? `${f.scaleOuts}; the first at ${fmtTime(f.firstScaleOutAtSecond)} when average load was ${fmt(f.firstScaleOutLoad, 0)}%` : 'none'],
+    ['Time from trigger to serving traffic', serve.length ? serve.map(s => `${esc(s.instance)}: ${fmt(s.triggerToServingMs / 1000, 2)} s`).join(', ') : 'n/a'],
+    ['Scale-in events', String(f.scaleIns)],
+    ['Load balancer', `${fmt(f.loadBalancer.requests, 0)} requests, ${fmt(f.loadBalancer.retries, 0)} retried on another server, ${fmt(f.loadBalancer.badGateway, 0)} bad-gateway, ${fmt(f.loadBalancer.noBackend, 0)} with no healthy server`]
+  ].map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('');
+  const share = barChart({ title: 'requests per server', labelWidth: 90, items: f.requestShare.map(i => ({ label: i.id, value: i.requests, color: COLORS.green, note: `(${i.share}%)` })) });
+  const events = (f.events || []).filter(e => EVENT_TEXT[e.type]).map(e => `<tr><td class="n">${fmtTime(Math.max(0, e.t))}</td><td>${esc(EVENT_TEXT[e.type])}</td><td>${esc(e.instance || '')}</td><td>${esc([e.avgLoad != null ? `average load ${fmt(e.avgLoad, 0)}%` : '', e.reason && !/^average load/.test(e.reason) ? e.reason : '', e.triggerToServingMs != null ? `serving ${fmt(e.triggerToServingMs / 1000, 2)} s after the trigger` : ''].filter(Boolean).join('; '))}</td></tr>`).join('');
+  const charts = fs_.length ? `<div class="chart">${lineChart({ yTitle: 'Servers and average load', yMax: 100, series: [
+      { name: `Scale-out load (${f.targetLoadPct}%)`, color: COLORS.red, dash: '5 4', width: 1.2, data: fs_.map(p => [p.t, f.targetLoadPct]) },
+      { name: 'Average server load %', color: COLORS.coral, data: fs_.map(p => [p.t, p.avgLoad]) },
+      { name: 'Busiest server load %', color: COLORS.amber, data: fs_.map(p => [p.t, p.maxLoad]) },
+      { name: 'Servers (x20)', color: COLORS.green, area: true, width: 2.2, data: fs_.map(p => [p.t, p.servers * 20]) }] })}</div>
+    <p class="small muted">The green area is the number of servers serving traffic, drawn ×20 so it shares the load axis (20 = 1 server, 40 = 2 servers, and so on).</p>` : '';
+  return `<h2>Scaling and load balancing</h2>
+<table><tbody>${rows}</tbody></table>${charts}
+<div class="grid2"><div><h3>How requests were shared</h3><div class="chart">${share}</div></div>
+<div><h3>What happened</h3><div class="scroll"><table><thead><tr><th class="n">Time</th><th>Event</th><th>Server</th><th>Detail</th></tr></thead><tbody>${events || '<tr><td colspan="4" class="muted">No scaling events.</td></tr>'}</tbody></table></div></div></div>
+<p class="small muted"><b>Load</b> is how busy a server's single Node.js thread was (event-loop utilization): 100% means that server could take no more work without queueing. Servers are separate processes on <b>one machine sharing one MySQL database</b>, so this shows the gain from more processes, not from more hardware; if the database or the machine becomes the limit, extra servers stop helping.</p>`;
+}
+
 function renderHtml(bundle, comparison) {
   const { config, plan, series, total } = bundle;
   const targetSeries = [];
@@ -118,6 +176,7 @@ ${bundle.stateReason ? `<div class="note bad">${esc(bundle.stateReason)}</div>` 
 ${thresholdRows ? `<table><thead><tr><th>Measure</th><th>Limit</th><th class="n">Result</th><th>Status</th></tr></thead><tbody>${thresholdRows}</tbody></table>` : '<p class="muted">No thresholds configured.</p>'}
 <p class="small muted">Latency and error limits are checked against the whole run; the throughput limit against the sustained-load period. A limit that could not be measured is shown as "not measured", never as passed.</p>
 ${comparisonSection(comparison)}
+${breakpointSection(bundle)}${fleetSection(bundle)}
 <h2>Bottleneck analysis</h2>${bottleneckHtml}
 <h2>Workload: roles and scenarios</h2>${distributionTable(bundle)}
 <h2>Endpoint performance</h2>
@@ -137,6 +196,7 @@ ${resourceTable}
 <tr><td>Negative testing</td><td>${config.negativeTesting.enabled ? `on (${Math.round(config.negativeTesting.rate * 100)}% of actions followed by an intentionally invalid request)` : 'off'}</td></tr>
 <tr><td>Test data</td><td>${esc(bundle.dataStrategy.writes)}. Accounts: ${esc(JSON.stringify(bundle.dataStrategy.accounts))}, ${bundle.dataStrategy.eventsPerHost} seeded events per host, at most ${bundle.dataStrategy.maxCreatedPerUser} created records per user kept at once.</td></tr>
 <tr><td>Safety stop</td><td>abort if the error rate stays ≥ ${config.safety.abortErrorRatePct}% for ${config.safety.abortAfterSeconds}s</td></tr>
+${config.cpuStop && config.cpuStop.enabled ? `<tr><td>Machine CPU stop</td><td>stop if total machine CPU stays at or above ${esc(config.cpuStop.limitPct)}% for ${esc(config.cpuStop.holdSeconds)}s. This includes the API, database and load generator sharing this machine.</td></tr>` : ''}
 </tbody></table>
 <p class="small muted">Credentials and tokens are never written to reports. Generated by the Gather load-testing module.</p>
 </main></body></html>`;
@@ -152,8 +212,9 @@ function renderCsv(kind, bundle) {
     bundle.journeys.map(j => [j.id, j.role, j.started, j.completed, j.failed, j.avgActions, j.requests, j.latencyMs.p50, j.latencyMs.p95, j.durationMs.p95]));
   if (kind === 'timeseries') {
     const byTime = new Map((bundle.targetSeries || []).map(p => [p.t, p]));
-    return toCsv(['second', 'virtual_users', 'requests', 'failed', 'timeouts', 'avg_ms', 'p50_ms', 'p90_ms', 'p95_ms', 'p99_ms', 'machine_cpu_pct', 'api_cpu_pct_of_core', 'event_loop_lag_p99_ms', 'db_pool_in_use'],
-      bundle.series.map(p => { const x = byTime.get(p.t) || {}; return [p.t, p.vus, p.requests, p.failed, p.timeouts, p.avg, p.p50, p.p90, p.p95, p.p99, x.systemCpuPct, x.targetCpuPct, x.lagP99Ms, x.poolInUse]; }));
+    const fleetByTime = new Map((bundle.fleetSeries || []).map(p => [p.t, p]));
+    return toCsv(['second', 'virtual_users', 'requests', 'failed', 'timeouts', 'avg_ms', 'p50_ms', 'p90_ms', 'p95_ms', 'p99_ms', 'machine_cpu_pct', 'api_cpu_pct_of_core', 'event_loop_lag_p99_ms', 'db_pool_in_use', 'servers', 'avg_server_load_pct'],
+      bundle.series.map(p => { const x = byTime.get(p.t) || {}; return [p.t, p.vus, p.requests, p.failed, p.timeouts, p.avg, p.p50, p.p90, p.p95, p.p99, x.systemCpuPct, x.targetCpuPct, x.lagP99Ms, x.poolInUse, (fleetByTime.get(p.t) || {}).servers, (fleetByTime.get(p.t) || {}).avgLoad]; }));
   }
   if (kind === 'summary') {
     const rows = [['run_id', bundle.runId], ['name', bundle.name], ['state', bundle.state], ['started_at', bundle.startedAt], ['ended_at', bundle.endedAt], ['environment', bundle.environment.key], ['commit', bundle.build.commit], ['seed', bundle.config.seed],
@@ -168,7 +229,7 @@ function renderCsv(kind, bundle) {
 function loadBundle(runId) {
   const summary = storage.readSummary(runId); const series = storage.readSeries(runId);
   if (!summary || !series) return null;
-  return { ...summary, series: series.series, targetSeries: series.resources };
+  return { ...summary, series: series.series, targetSeries: series.resources, fleetSeries: series.fleet || [] };
 }
 
 // Writes report.html (+ comparison.json when a comparable earlier run exists). Safe to call again later.

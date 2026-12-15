@@ -3,7 +3,7 @@ function notFound(req, res) {
 }
 
 function errorHandler(err, _req, res, _next) {
-  if (err.status && err.status < 500) return res.status(err.status).json({ message: err.message });
+  if (err.status && (err.status < 500 || err.expose)) return res.status(err.status).json({ message: err.message });
   console.error(err);
   if (err.code === "ER_DUP_ENTRY") {
     return res.status(409).json({ message: "A record with these details already exists" });
