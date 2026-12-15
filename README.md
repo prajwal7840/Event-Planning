@@ -1,24 +1,74 @@
-# Event Planning API
+# Gather
 
-Starter REST API for the Event Planning and Management Application using Node.js, Express and MySQL. It connects to the existing `eventplanningdb` database; it does **not** create or modify the schema.
+An event planning web app for hosts, vendors and guests. Plan an event, find a venue and services that fit, manage bookings and budget, and invite your guests.
 
-## 1. Requirements
-- Node.js 18+
-- MySQL server running
-- Existing database named `eventplanningdb` with the project tables, views and procedures
+Built with Node.js, Express and MySQL, with a plain HTML, CSS and JavaScript front end (no build step).
 
-## 2. Setup
-1. Extract this folder and open it in VS Code.
-2. In the terminal, run `npm install`.
-3. Copy `.env.example` to `.env`.
-   - Windows PowerShell: `Copy-Item .env.example .env`
-   - macOS/Linux: `cp .env.example .env`
-4. Edit `.env` with your MySQL credentials.
-5. Set `JWT_SECRET` to a random secret of at least 32 characters.
-6. Apply the SQL migrations in `migrations/` to the existing `eventplanningdb` database. They add account details, count pending bookings in budget commitments, and support invitee contact-sharing and delivery status.
-7. Run `npm run start:dev`.
+![Gather landing page](docs/screenshots/landing.png)
 
-## Launch profiles
+## What it does
+
+- **Hosts** create events, search venues and services by date, guest count and budget, request bookings, track expenses and invite guests.
+- **Vendors** list venues and services, set their availability and respond to booking requests.
+- **Guests** see their invitations and RSVP.
+
+| Host workspace | Vendor workspace |
+|---|---|
+| ![Host workspace with upcoming events and a budget summary](docs/screenshots/host.png) | ![Vendor workspace with listings and bookings](docs/screenshots/vendor.png) |
+
+## Run it locally
+
+You need Node.js 20 or later and MySQL 8.
+
+1. Clone the repository and install dependencies:
+   ```
+   git clone https://github.com/prajwal7840/Event-Planning.git
+   cd Event-Planning
+   npm install
+   ```
+2. Create the database and load its structure:
+   ```
+   mysql -u root -p -e "CREATE DATABASE eventplanningdb CHARACTER SET utf8mb4"
+   mysql -u root -p eventplanningdb -e "source db/schema.sql"
+   ```
+   `db/schema.sql` drops and recreates the app's tables, so only load it into a new, empty database.
+3. Copy `.env.example` to `.env`. Set your MySQL login, and set `JWT_SECRET` to a random value of at least 32 characters.
+4. Add the demo data, then start the app:
+   ```
+   npm run seed:demo
+   npm run start:dev
+   ```
+5. Open <http://localhost:5000> and sign in with a demo account:
+
+   | Role | Email | Password |
+   |---|---|---|
+   | Host | `demo.host@gather.local` | `GatherHost2026!` |
+   | Guest | `demo.guest@gather.local` | `GatherGuest2026!` |
+   | Vendor | `gather-sample-vendor@example.invalid` | `GatherVendor2026!` |
+
+These accounts are for local use only. Running `npm run seed:demo` again resets their passwords and leaves other accounts alone. Never seed a production database.
+
+Already have an older `eventplanningdb`? Apply the files in `migrations/` instead of loading the schema.
+
+## Tests
+
+| Command | What it runs |
+|---|---|
+| `npm test` | Unit and requirement tests |
+| `npm run e2e` | API and browser tests against a temporary copy of the database structure |
+| `npm run loadtest` | Load-testing console; see [loadtest/README.md](loadtest/README.md) |
+
+## Project layout
+
+| Folder | Contents |
+|---|---|
+| `public/` | Front end |
+| `src/` | Routes, services, repositories and middleware |
+| `db/`, `migrations/` | Database structure and changes to it |
+| `test/`, `loadtest/` | Automated tests and load tests |
+| `deploy/` | Scripts for running on an AWS EC2 server |
+
+## Production settings
 
 Checked-in launch profiles live in `config/env/`; they contain no secrets. Values supplied by the shell or the untracked `.env` file override the profile.
 
@@ -29,21 +79,12 @@ For production, create an untracked `.env` (or set equivalent hosting environmen
 
 Before a production launch, run `npm run migrate:security` to apply and record migrations 005 through 007, configure a verified Resend sender and API key, then set `ACCOUNT_SECURITY_SCHEMA_VERSION=7`. This enables verified-email sign-in, one-time password-reset tokens, server-side session revocation, security audit records, concurrency-safe invitation quotas, and failed-login lockouts. Follow the complete [post-deployment security checklist](docs/POST_DEPLOYMENT_CHECKLIST.md) before accepting public traffic.
 
-For a full demo catalog, run `npm run seed:demo`. This safely adds eight sample venues and eight services, a demo host with six upcoming events and booking examples, matching availability slots, a demo invitee with invitations, and sample notifications. It does not change the schema and can be run again safely.
-
-Demo sign-ins:
-- Host: `demo.host@gather.local` / `GatherHost2026!`
-- Invitee: `demo.guest@gather.local` / `GatherGuest2026!`
-- Sample vendor: `gather-sample-vendor@example.invalid` / `GatherVendor2026!`
-
-The demo seed resets these demo accounts to the passwords above each time it runs. It does not reset any other account.
-
-## Domain and data access
+## Architecture
 The domain objects in `src/domain/entities.js` match the live schema inspected for this project: `User`, `VendorProfile`, `Event`, `Invitation`, `Venue`, `VendorOffering`, `Booking`, `Notification`, `AvailabilitySlot`, and `Expense`. `EventBudgetSummary` and `InviteeEvent` are read models for the two database views.
 
 Routes delegate use cases to modules in `src/services/`; services own validation and workflow rules, while route files handle HTTP/authentication. All SQL is in `src/repositories/`, backed by the shared pool in `src/config/db.js`. Entity repositories provide `findById`, `findAll`, `create`, `update`, and `delete`; `ApplicationRepository` contains domain queries that need joins, transactions, views, or stored procedures. View repositories are read-only. Invitation persistence and its transaction are handled by the repository.
 
-Repository mappings use the primary keys defined by the schema, including `availability_slot.slot_id` and `expense.expense_id`. The repositories for `v_event_budget_summary` and `v_invitee_event` are read-only. The API does not create or alter tables; tables and views must already exist in `eventplanningdb`.
+Repository mappings use the primary keys defined by the schema, including `availability_slot.slot_id` and `expense.expense_id`. The repositories for `v_event_budget_summary` and `v_invitee_event` are read-only. The API does not create or alter tables; load `db/schema.sql` first.
 
 API base URL: `http://localhost:5000`
 Gather landing page: `http://localhost:5000/`
@@ -55,7 +96,7 @@ Hosts can use **Invite guests** in the workspace sidebar to save invitations by 
 
 Public venue and offering searches use a shared in-memory cache for 30 seconds (`MARKETPLACE_CACHE_TTL_MS`, up to `MARKETPLACE_CACHE_MAX_ENTRIES`). The cache is cleared after listing, availability, and booking changes. Account, event, booking, invitation, budget, notification, and vendor-workspace responses are never shared through this cache.
 
-## 3. Authentication
+## Authentication
 Register: `POST /api/auth/register` (creates the account; production requires email verification before sign-in)
 ```json
 {"name":"Test Host","email":"host@example.com","password":"StrongPass123!","role":"HOST","age":25,"phone":"+1 555 123 4567","city":"Amravati"}
@@ -72,7 +113,7 @@ New passwords must be at least 8 characters and include an uppercase letter, low
 
 Vendor registration creates the `app_user` record. The vendor profile is created or updated when they add a service or venue; the vendor workspace can then manage listings and availability.
 
-## 4. Endpoint list
+## Endpoint list
 
 | Method | Endpoint | Access | Purpose |
 |---|---|---|---|
@@ -109,7 +150,7 @@ Vendor registration creates the `app_user` record. The vendor profile is created
 | GET | `/api/notifications` | Authenticated user | List notifications |
 | PATCH | `/api/notifications/:id/read` | Authenticated user | Mark notification read |
 
-## 5. Example: create event
+## Example: create an event
 `POST /api/events`, with an authenticated session cookie (or an API-client bearer token), body:
 ```json
 {
@@ -124,8 +165,8 @@ Vendor registration creates the `app_user` record. The vendor profile is created
 ```
 `host_id` is taken from the JWT token, not from the request body.
 
-## 6. Important schema notes
-- This code expects the column names described in your project notes, including `booking.start_datetime`, `booking.end_datetime`, `event.start_time`, and `v_event_budget_summary`.
+## Important schema notes
+- This code expects the column names in `db/schema.sql`, including `booking.start_datetime`, `booking.end_datetime`, `event.start_time`, and `v_event_budget_summary`.
 - Booking confirmation calls `sp_confirm_booking(IN p_booking_id BIGINT UNSIGNED, IN p_agreed_price DECIMAL(12,2))`. The optional `agreed_price` request body can override the booking/listing price; the API passes `NULL` when it is omitted.
 - Booking creation makes a `PENDING` booking. Do not directly set it to `CONFIRMED`; use the stored procedure and database validation rules.
 - Vendor availability uses `availability_slot.start_datetime` / `end_datetime`. Search checks date/time slots when supplied; confirmation also checks availability, capacity, blocked times, and conflicting confirmed bookings in the database procedure/trigger.

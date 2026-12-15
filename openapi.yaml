@@ -210,7 +210,7 @@ paths:
     post:
       tags: [Events]
       summary: Turn a one-sentence description into a draft for the event form (host only; nothing is saved)
-      description: Uses built-in rules. Claude is used only when ANTHROPIC_API_KEY is configured. Rate limited per host (PLAN_DRAFT_RATE_LIMIT per hour).
+      description: Uses built-in rules. Claude on Amazon Bedrock is used only when PLAN_DRAFT_AI=bedrock is set. Rate limited per host (PLAN_DRAFT_RATE_LIMIT per hour).
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
