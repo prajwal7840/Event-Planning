@@ -69,4 +69,38 @@ async function provisionManaged(environment, onLog) {
   };
 }
 
-module.exports = { provisionManaged, createDatabase, dropDatabase };
+// A fleet: several API servers behind a load balancer with an autoscaler (loadtest/scale/fleet.js, its own process).
+// Returns { baseUrl (the load balancer), probeUrl (busiest server), fleetUrl (admin API), stop() }
+async function provisionFleet(environment, scale, onLog) {
+  const log = message => onLog && onLog(message);
+  log(`Creating throw-away database ${environment.database} from the ${SOURCE_DB} schema...`);
+  await createDatabase(environment.database);
+  const fleetUrl = `http://127.0.0.1:${environment.adminPort}`;
+  const baseUrl = `http://127.0.0.1:${environment.lbPort}`;
+  log(`Starting the server fleet (${scale.minInstances} to ${scale.maxInstances} servers, scale out at ${scale.targetLoadPct}% load) behind a load balancer on port ${environment.lbPort}...`);
+  let output = '';
+  const child = spawn(process.execPath, [path.join(__dirname, '../scale/fleet.js')], {
+    cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, LT_FLEET: JSON.stringify({ root: ROOT, database: environment.database, lbPort: environment.lbPort, adminPort: environment.adminPort,
+      instanceBasePort: environment.instanceBasePort, probeBasePort: environment.probeBasePort, scale }) }
+  });
+  child.stdout.on('data', chunk => { output = (output + chunk).slice(-6000); });
+  child.stderr.on('data', chunk => { output = (output + chunk).slice(-6000); });
+  const stop = async () => {
+    try { await fetch(`${fleetUrl}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(3000) }); } catch (error) { /* already gone */ }
+    await new Promise(resolve => setTimeout(resolve, 700));
+    try { child.kill(); } catch (error) { /* gone */ }
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await dropDatabase(environment.database).catch(error => log(`Could not drop ${environment.database}: ${error.message}`));
+    log(`Removed throw-away database ${environment.database}.`);
+  };
+  for (let attempt = 0; attempt < 150; attempt += 1) {
+    try { const r = await fetch(`${fleetUrl}/ready`, { signal: AbortSignal.timeout(1500) }); if (r.ok) { log('Fleet is serving.'); return { baseUrl, probeUrl: `${fleetUrl}/probe`, fleetUrl, database: environment.database, serverLog: () => output, stop }; } } catch (error) { /* not up yet */ }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  await stop();
+  throw new Error(`The server fleet did not become ready:
+${output}`);
+}
+
+module.exports = { provisionManaged, provisionFleet, createDatabase, dropDatabase };

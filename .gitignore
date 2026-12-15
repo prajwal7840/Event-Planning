@@ -1,6 +1,9 @@
 node_modules/
 .env
+.env.production
+config/env/*.local.env
 npm-debug.log*
 loadtest/tools/k6/
 loadtest/data/
 loadtest/.console-token
+dist/

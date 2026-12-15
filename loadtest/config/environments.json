@@ -9,5 +9,18 @@
     "probePort": 5057,
     "database": "eventplanningdb_loadtest",
     "allowWrites": true
+  },
+  "managed-fleet": {
+    "label": "Managed server fleet: load balancer + autoscaling",
+    "type": "managed-fleet",
+    "enabled": true,
+    "production": false,
+    "allowWrites": true,
+    "description": "Several copies of the Gather API behind a load balancer on one throw-away database. A new server is started automatically when average server load reaches the scale-out level (default 80%). Servers share this machine, so results show the benefit of extra processes, not of extra hardware.",
+    "database": "eventplanningdb_loadtest_fleet",
+    "lbPort": 5062,
+    "adminPort": 5063,
+    "instanceBasePort": 5070,
+    "probeBasePort": 5090
   }
 }

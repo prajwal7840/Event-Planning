@@ -3,7 +3,7 @@
 
   // If signed in already, point the "Sign in" link at the workspace instead.
   try {
-    if (localStorage.getItem('gather_token')) {
+    if (sessionStorage.getItem('gather_user')) {
       const signIn = document.querySelector('.sign-in-link');
       if (signIn) {
         signIn.textContent = 'Open workspace';

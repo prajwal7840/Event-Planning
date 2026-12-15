@@ -31,6 +31,11 @@ function defaultConfig() {
     seed: '',
     thresholds: { p95Ms: 800, p99Ms: 2000, errorRatePct: 1, timeoutRatePct: 1, minRps: 0 },
     safety: { abortErrorRatePct: 50, abortAfterSeconds: 30 },
+    // Server fleet (only used by environments of type "managed-fleet"): scale out when average server load stays at or
+    // above targetLoadPct for sustainSeconds; scale in when it stays below scaleInBelowPct for scaleInAfterSeconds.
+    scale: { autoscale: true, minInstances: 1, maxInstances: 4, targetLoadPct: 80, sustainSeconds: 2, scaleInBelowPct: 30, scaleInAfterSeconds: 30 },
+    // Ramp-to-failure: find the load at which latency or errors break these limits and stay broken.
+    breakpoint: { enabled: false, p95Ms: 1000, errorRatePct: 2, sustainSeconds: 10, minRequests: 30, graceSeconds: 20, stopAfterBreach: true },
     data: { hosts: 0, vendors: 0, invitees: 0, eventsPerHost: 3, maxCreatedPerUser: 3 }, // 0 = derive from maxVus and role mix
     comparison: { autoBaseline: true, latencyPct: 10, errorRatePp: 0.5, throughputDropPct: 10, minAbsLatencyMs: 5, minSamples: 30 }
   };
@@ -113,6 +118,25 @@ function validateConfig(input, options = {}) {
     num(config.thresholds[key], label, 0, max);
   num(config.safety.abortErrorRatePct, 'Abort error rate (%)', 1, 100);
   num(config.safety.abortAfterSeconds, 'Abort after (seconds)', 5, 600);
+  const maxFleet = limits.maxFleetInstances || 8;
+  num(config.scale.minInstances, 'Minimum servers', 1, maxFleet, { integer: true });
+  num(config.scale.maxInstances, 'Maximum servers', 1, maxFleet, { integer: true });
+  if (Number(config.scale.minInstances) > Number(config.scale.maxInstances)) errors.push('Minimum servers cannot exceed maximum servers.');
+  num(config.scale.targetLoadPct, 'Scale-out load (%)', 30, 95);
+  num(config.scale.sustainSeconds, 'Scale-out after (seconds above the load)', 1, 60, { integer: true });
+  num(config.scale.scaleInBelowPct, 'Scale-in load (%)', 1, 70);
+  num(config.scale.scaleInAfterSeconds, 'Scale-in after (seconds)', 5, 1800, { integer: true });
+  if (Number(config.scale.scaleInBelowPct) >= Number(config.scale.targetLoadPct)) errors.push('The scale-in load must be lower than the scale-out load, otherwise servers would be added and removed repeatedly.');
+  num(config.breakpoint.p95Ms, 'Breakpoint p95 limit (ms)', 20, 600000);
+  num(config.breakpoint.errorRatePct, 'Breakpoint error-rate limit (%)', 0.1, 100);
+  num(config.breakpoint.sustainSeconds, 'Breakpoint must hold for (seconds)', 3, 300, { integer: true });
+  num(config.breakpoint.minRequests, 'Breakpoint minimum requests per window', 1, 100000, { integer: true });
+  num(config.breakpoint.graceSeconds, 'Breakpoint grace period (seconds)', 0, 600, { integer: true });
+  const envType = environments[config.environment] && environments[config.environment].type;
+  if (envType === 'managed-fleet' && config.scale.autoscale && Number(config.scale.maxInstances) === 1) warnings.push('Autoscaling is on but the maximum is 1 server, so no server can be added.');
+  if (envType !== 'managed-fleet' && (Number(config.scale.maxInstances) > 1 || config.scale.autoscale === false)) warnings.push('Scaling settings only apply to the server-fleet environment; this environment runs a single server.');
+  if (config.breakpoint.enabled && Number(config.breakpoint.sustainSeconds) > Number(config.durationSeconds || 0) / 2) warnings.push('The breakpoint hold time is long compared with the test duration; a breakpoint may not be confirmed in time.');
+  if (config.breakpoint.enabled && Number(config.rampUpSeconds) < Number(config.durationSeconds) * 0.5) warnings.push('A breakpoint test finds the limit best as one long, steady ramp-up. Here the ramp-up is under half of the duration, so load rises faster than the system can show its limit.');
   num(config.data.eventsPerHost, 'Events per host', 0, 20, { integer: true });
   num(config.data.maxCreatedPerUser, 'Maximum records created per user', 1, 20, { integer: true });
   for (const key of ['hosts', 'vendors', 'invitees']) num(config.data[key], `Number of ${key}`, 0, limits.maxAccountsPerRole, { integer: true });

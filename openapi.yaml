@@ -206,6 +206,21 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
+  /api/events/plan-draft:
+    post:
+      tags: [Events]
+      summary: Turn a one-sentence description into a draft for the event form (host only; nothing is saved)
+      description: Uses built-in rules. Claude is used only when ANTHROPIC_API_KEY is configured. Rate limited per host (PLAN_DRAFT_RATE_LIMIT per hour).
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string, maxLength: 300, example: "Sam's 30th birthday next Saturday at 7pm, 40 people, $2,000 budget" } } } } }
+      responses:
+        '200': { description: 'Recognised fields in draft, the source (rules or ai), and fields still missing', content: { application/json: { schema: { type: object, properties: { draft: { type: object }, source: { type: string, enum: [rules, ai] }, missing: { type: array, items: { type: string } } } } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /api/venues:
     get:
       tags: [Marketplace]

@@ -164,6 +164,21 @@ class Aggregator {
     };
   }
 
+  // Last-N-seconds figures without building the whole series (used every second during a run).
+  recent(windowSeconds = 5) {
+    const last = this.seconds.size ? Math.max(...this.seconds.keys()) : -1;
+    const window = new Histogram();
+    let requests = 0; let failed = 0; let spanned = 0;
+    for (let sec = Math.max(0, last - windowSeconds); sec < last; sec += 1) { // the newest second is still filling
+      spanned += 1;
+      const bucket = this.seconds.get(sec);
+      if (!bucket) continue;
+      requests += bucket.requests; failed += bucket.failed;
+      if (bucket.hist) window.merge(bucket.hist);
+    }
+    return { requests, rps: spanned ? round(requests / spanned, 1) : 0, p95: requests ? round(window.percentile(95)) : null, errorRatePct: requests ? round((failed / requests) * 100, 2) : 0 };
+  }
+
   summary() {
     const total = Aggregator.groupSummary(this.total);
     const spanSeconds = Math.max(1, Math.round(this.elapsedSeconds()));

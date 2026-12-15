@@ -108,6 +108,21 @@
         ${input('Regression: latency worse by', 'comparison.latencyPct', { suffix: '%' })}${input('Regression: error rate up by', 'comparison.errorRatePp', { suffix: 'points', step: '0.1' })}${input('Regression: throughput down by', 'comparison.throughputDropPct', { suffix: '%' })}
         <div class="field"><label>Compare with latest comparable run<select data-path="comparison.autoBaseline" data-type="bool"><option value="true" ${c.comparison.autoBaseline ? 'selected' : ''}>Yes (in the report)</option><option value="false" ${!c.comparison.autoBaseline ? 'selected' : ''}>No</option></select></label></div>
       </div></details></div>
+      <div class="card"><h3>Scaling and load balancing</h3>
+        <p class="small muted">Applies when the target environment is the <b>server fleet</b>: several API servers behind a load balancer. A new server is started when the average server load stays at the scale-out level; servers are removed again when load stays low.</p>
+        <div class="grid g4">
+          <div class="field"><label>Autoscaling<select data-path="scale.autoscale" data-type="bool"><option value="true" ${c.scale.autoscale ? 'selected' : ''}>On</option><option value="false" ${!c.scale.autoscale ? 'selected' : ''}>Off (fixed at the minimum)</option></select></label></div>
+          ${input('Minimum servers', 'scale.minInstances')}${input('Maximum servers', 'scale.maxInstances')}
+          ${input('Scale out at load', 'scale.targetLoadPct', { suffix: '%', hint: 'Share of time a server\'s single thread is busy.' })}
+          ${input('...held for', 'scale.sustainSeconds', { suffix: 'seconds' })}${input('Scale in below load', 'scale.scaleInBelowPct', { suffix: '%' })}${input('...held for', 'scale.scaleInAfterSeconds', { suffix: 'seconds' })}
+        </div></div>
+      <div class="card"><h3>Find the breakpoint</h3>
+        <p class="small muted">Use one long ramp-up (little or no sustained period). The test reports the user count where these limits broke and stayed broken, and can stop automatically once it is confirmed.</p>
+        <div class="grid g4">
+          <div class="field"><label>Breakpoint search<select data-path="breakpoint.enabled" data-type="bool"><option value="false" ${!c.breakpoint.enabled ? 'selected' : ''}>Off</option><option value="true" ${c.breakpoint.enabled ? 'selected' : ''}>On</option></select></label></div>
+          ${input('p95 limit', 'breakpoint.p95Ms', { suffix: 'ms' })}${input('Error-rate limit', 'breakpoint.errorRatePct', { suffix: '%', step: '0.1' })}${input('Limit must stay broken for', 'breakpoint.sustainSeconds', { suffix: 'seconds' })}
+          <div class="field"><label>When found<select data-path="breakpoint.stopAfterBreach" data-type="bool"><option value="true" ${c.breakpoint.stopAfterBreach ? 'selected' : ''}>Stop the test</option><option value="false" ${!c.breakpoint.stopAfterBreach ? 'selected' : ''}>Keep going</option></select></label></div>
+        </div></div>
       <div class="card" id="start-card"></div>`;
     bindNew(); refreshValidation();
   }
@@ -226,7 +241,16 @@
       <div class="card"><h3>Requests per second</h3><div class="chart">${LTCharts.lineChart({ height: 200, yTitle: 'req/s', series: [{ name: 'Requests/s', color: LTCharts.COLORS.green, area: true, data: series.map(p => [p.t, p.requests]) }, { name: 'Failed/s', color: LTCharts.COLORS.red, data: series.map(p => [p.t, p.failed]) }] })}</div></div>
       <div class="card"><h3>Response time</h3><div class="chart">${LTCharts.lineChart({ height: 200, yTitle: 'ms', series: [{ name: 'Average', color: LTCharts.COLORS.lime, data: series.map(p => [p.t, p.avg]) }, { name: 'p95', color: LTCharts.COLORS.coral, data: series.map(p => [p.t, p.p95]) }, { name: 'p99', color: LTCharts.COLORS.purple, data: series.map(p => [p.t, p.p99]) }] })}</div></div>
       <div class="card"><h3>HTTP status codes</h3><div class="chart">${LTCharts.barChart({ labelWidth: 100, items: Object.entries(l.statuses || {}).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([code, n]) => ({ label: code === '0' ? 'No response' : `HTTP ${code}`, value: n, color: code === '0' || Number(code) >= 500 ? LTCharts.COLORS.red : Number(code) >= 400 ? LTCharts.COLORS.amber : LTCharts.COLORS.green })) })}</div></div></div>
-      <div class="card"><h3>Server resources</h3>${target ? `<div class="grid g6"><div class="kpi"><b>${fmt(target.cpuPct, 0)}%</b><span>API CPU (of one core)</span></div><div class="kpi"><b>${fmt(target.rssMb, 0)} MB</b><span>API memory</span></div>
+      ${l.fleet ? `<div class="card"><h3>Servers and load balancing</h3><div class="grid g6">
+        <div class="kpi"><b>${l.fleet.servers}</b><span>servers serving${l.fleet.starting ? ` (+${l.fleet.starting} starting)` : ''}</span></div>
+        <div class="kpi"><b class="${l.fleet.avgLoad >= 80 ? 'error' : ''}">${fmt(l.fleet.avgLoad, 0)}%</b><span>average server load</span></div>
+        <div class="kpi"><b>${fmt(l.fleet.maxLoad, 0)}%</b><span>busiest server</span></div>
+        <div class="kpi"><b>${l.fleet.inflight}</b><span>requests in flight</span></div>
+        ${l.breakpoint ? `<div class="kpi"><b>${l.breakpoint.state === 'broken' ? `${fmt(l.breakpoint.breakpoint.vus, 0)} users` : l.breakpoint.state === 'breaching' ? `breaching ${l.breakpoint.streak}s` : 'not yet'}</b><span>breakpoint</span></div>` : ''}
+        </div>
+        <div class="scroll"><table><thead><tr><th>Server</th><th>State</th><th class="n">Load</th><th class="n">In flight</th><th class="n">Requests</th></tr></thead><tbody>${l.fleet.instances.map(i => `<tr><td>${esc(i.id)}</td><td>${esc(i.state)}</td><td class="n">${i.load === null ? 'n/a' : `${fmt(i.load, 0)}%`}</td><td class="n">${i.inflight}</td><td class="n">${fmt(i.requests, 0)}</td></tr>`).join('')}</tbody></table></div>
+        <p class="small muted">${l.fleet.events.filter(e => /scale|rotation|stopped|maximum|crash|ejected/.test(e.type)).slice(-5).map(e => `${dur(Math.max(0, e.t))} · ${esc(e.type.replaceAll('_', ' '))} ${esc(e.instance || '')}`).join('<br>') || 'No scaling events yet.'}</p></div>` : (l.breakpoint ? `<div class="msg ${l.breakpoint.state === 'broken' ? 'err' : ''}">Breakpoint search: ${l.breakpoint.state === 'broken' ? `reached at about ${fmt(l.breakpoint.breakpoint.vus, 0)} users` : l.breakpoint.state === 'breaching' ? `limits breached for ${l.breakpoint.streak}s` : 'limits still met'}.</div>` : '')}
+      <div class="card"><h3>Server resources</h3>${target ?`<div class="grid g6"><div class="kpi"><b>${fmt(target.cpuPct, 0)}%</b><span>API CPU (of one core)</span></div><div class="kpi"><b>${fmt(target.rssMb, 0)} MB</b><span>API memory</span></div>
         <div class="kpi"><b>${fmt(target.eventLoopLagMs.p99, 0)} ms</b><span>event-loop lag p99</span></div><div class="kpi"><b>${target.pool ? `${target.pool.inUse}/${target.pool.limit}` : 'n/a'}</b><span>DB connections in use</span></div>
         <div class="kpi"><b>${fmt(target.dbPingMs, 1)} ms</b><span>DB round-trip (SELECT 1)</span></div><div class="kpi"><b>${fmt(res.system.cpuPct, 0)}%</b><span>machine CPU</span></div></div>` : `<p class="muted small">API metrics are not collected for this environment or have not arrived yet.${res ? ` Machine CPU ${fmt(res.system.cpuPct, 0)}%.` : ''}</p>`}</div>
       <div class="grid g2"><div class="card"><h3>Journeys</h3><div class="scroll"><table><thead><tr><th>Scenario</th><th class="n">Started</th><th class="n">Done</th><th class="n">Failed</th></tr></thead><tbody>${l.journeys.map(j => `<tr><td>${esc(j.id)}</td><td class="n">${j.started}</td><td class="n">${j.completed}</td><td class="n">${j.failed}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No journeys yet</td></tr>'}</tbody></table></div></div>

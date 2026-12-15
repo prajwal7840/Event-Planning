@@ -8,5 +8,6 @@
   "minSecondsBetweenRuns": 5,
   "logRetentionRuns": 50,
   "maxStoredRuns": 500,
-  "gracefulStopSeconds": 30
+  "gracefulStopSeconds": 30,
+  "maxFleetInstances": 8
 }

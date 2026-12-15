@@ -520,3 +520,19 @@ h1 span { color: var(--forest); font-style: italic; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* Plan from one sentence */
+.plan-assist { margin: 0 0 18px; padding: 16px; border-radius: 16px; background: var(--forest); color: #fff; }
+.plan-assist-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font: 600 13px var(--ui); }
+.plan-assist-spark { display: grid; width: 24px; height: 24px; place-items: center; border-radius: 8px; background: var(--lime); color: var(--forest); font-size: 13px; }
+.plan-assist textarea { width: 100%; padding: 11px 13px; border: 1.5px solid rgba(255,255,255,.18); border-radius: 12px; background: rgba(255,255,255,.08); color: #fff; font: 400 14px/1.5 var(--body); resize: vertical; }
+.plan-assist textarea::placeholder { color: rgba(255,255,255,.55); }
+.plan-assist textarea:focus { border-color: var(--lime); outline: 0; box-shadow: 0 0 0 4px rgba(205,243,79,.18); }
+.plan-assist-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; }
+.plan-assist-status { margin: 0; color: rgba(255,255,255,.72); font-size: 12px; line-height: 1.45; }
+.plan-assist-status.is-error { color: var(--coral-soft); }
+.plan-assist .button-primary { flex: none; background: var(--lime); color: var(--forest); }
+.plan-assist .button-primary:hover { background: var(--lime-bright); }
+.plan-assist .button-primary:disabled { opacity: .6; cursor: wait; }
+.form-stack input.is-filled { border-color: var(--forest); background: #f1f9d9; transition: background .6s; }
+@media (max-width: 640px) { .plan-assist-actions { flex-direction: column; align-items: stretch; } }

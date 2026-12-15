@@ -1,15 +1,16 @@
 const { queries, events, venues, vendorOfferings, vendorProfiles } = require('../repositories');
 const { Venue, VendorOffering } = require('../domain/entities');
 const AppError = require('../utils/appError');
+const marketplaceCache = require('./marketplace-cache');
 
 async function searchVenues(query) {
   validateSearchTime(query);
-  return queries.searchVenues(query);
+  return marketplaceCache.get('venues', query, () => queries.searchVenues(query));
 }
 
 async function searchOfferings(query) {
   validateSearchTime(query);
-  return queries.searchOfferings(query);
+  return marketplaceCache.get('offerings', query, () => queries.searchOfferings(query));
 }
 
 function validateSearchTime(query) {
@@ -33,7 +34,7 @@ async function recommendForEvent(userId, eventId) {
   const event = await events.findById(eventId);
   if (!event || Number(event.host_id) !== Number(userId)) throw new AppError(404, 'Event not found');
   const criteria = { attendees: event.attendee_count, max_price: event.budget, ...eventWindow(event) };
-  const [venueMatches, offeringMatches] = await Promise.all([queries.searchVenues(criteria), queries.searchOfferings(criteria)]);
+  const [venueMatches, offeringMatches] = await Promise.all([searchVenues(criteria), searchOfferings(criteria)]);
   const budget = Number(event.budget);
   const share = price => (price == null || !budget ? null : Number((Number(price) / budget).toFixed(2)));
   const venuesOut = venueMatches.map(venue => ({ ...venue, budget_share: share(venue.base_price) }));
@@ -47,6 +48,7 @@ async function createVenue(userId, data) {
   if (validation) throw new AppError(400, validation);
   const venue = await venues.create({ vendor_id: userId, name: data.name, address: data.address, capacity: Number(data.capacity),
     facilities: data.facilities == null ? null : JSON.stringify(data.facilities), base_price: data.base_price == null ? null : Number(data.base_price) });
+  marketplaceCache.clear();
   return venue.venue_id;
 }
 
@@ -59,8 +61,9 @@ async function saveVendorProfile(userId, data) {
     business_location: data.business_location ? String(data.business_location).trim() : null
   };
   const existing = await vendorProfiles.findById(userId);
-  if (existing) return vendorProfiles.update(userId, profileData);
-  return vendorProfiles.create({ vendor_id: userId, ...profileData });
+  const profile = existing ? await vendorProfiles.update(userId, profileData) : await vendorProfiles.create({ vendor_id: userId, ...profileData });
+  marketplaceCache.clear();
+  return profile;
 }
 
 async function createOffering(userId, data) {
@@ -70,6 +73,7 @@ async function createOffering(userId, data) {
     name: data.name, description: data.description || null, price: data.price == null ? null : Number(data.price),
     pricing_unit: data.pricing_unit || null, min_capacity: data.min_capacity == null ? null : Number(data.min_capacity),
     max_capacity: data.max_capacity == null ? null : Number(data.max_capacity) });
+  marketplaceCache.clear();
   return offering.offering_id;
 }
 
@@ -93,7 +97,9 @@ async function updateOffering(userId, id, data) {
   if (Object.keys(changes).some(key => terms.includes(key)) && await queries.hasOpenBookingForResource('offering_id', id))
     throw new AppError(409, 'Listing terms cannot change while pending or confirmed bookings exist');
   if (Object.hasOwn(changes, 'is_active') && typeof changes.is_active !== 'boolean') throw new AppError(400, 'is_active must be a boolean');
-  return vendorOfferings.updateWhere(id, changes, { vendor_id: userId });
+  const offering = await vendorOfferings.updateWhere(id, changes, { vendor_id: userId });
+  marketplaceCache.clear();
+  return offering;
 }
 
 async function deleteOffering(userId, id) {
@@ -101,6 +107,7 @@ async function deleteOffering(userId, id) {
   if (!current || Number(current.vendor_id) !== Number(userId)) throw new AppError(404, 'Offering not found');
   if (await queries.hasBookingForOffering(id)) throw new AppError(409, 'This offering has booking history; deactivate it instead');
   await vendorOfferings.updateWhere(id, { is_active: false }, { vendor_id: userId });
+  marketplaceCache.clear();
   return { message: 'Offering deactivated' };
 }
 
@@ -115,7 +122,9 @@ async function updateVenue(userId, id, data) {
   if (!Object.keys(changes).length) throw new AppError(400, 'No supported fields supplied');
   if (await queries.hasOpenBookingForResource('venue_id', id)) throw new AppError(409, 'Venue details cannot change while pending or confirmed bookings exist');
   if (Object.hasOwn(changes, 'facilities') && changes.facilities != null) changes.facilities = JSON.stringify(changes.facilities);
-  return venues.updateWhere(id, changes, { vendor_id: userId });
+  const venue = await venues.updateWhere(id, changes, { vendor_id: userId });
+  marketplaceCache.clear();
+  return venue;
 }
 
 async function deleteVenue(userId, id) {
@@ -123,6 +132,7 @@ async function deleteVenue(userId, id) {
   if (!current || Number(current.vendor_id) !== Number(userId)) throw new AppError(404, 'Venue not found');
   if (await queries.hasBookingForVenue(id)) throw new AppError(409, 'This venue has booking history; remove its availability instead');
   await venues.deleteWhere(id, { vendor_id: userId });
+  marketplaceCache.clear();
   return { message: 'Venue deleted' };
 }
 

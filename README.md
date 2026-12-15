@@ -16,7 +16,18 @@ Starter REST API for the Event Planning and Management Application using Node.js
 4. Edit `.env` with your MySQL credentials.
 5. Set `JWT_SECRET` to a random secret of at least 32 characters.
 6. Apply the SQL migrations in `migrations/` to the existing `eventplanningdb` database. They add account details, count pending bookings in budget commitments, and support invitee contact-sharing and delivery status.
-7. Run `npm run dev`.
+7. Run `npm run start:dev`.
+
+## Launch profiles
+
+Checked-in launch profiles live in `config/env/`; they contain no secrets. Values supplied by the shell or the untracked `.env` file override the profile.
+
+- Development: `npm run start:dev`
+- Production: `npm run start:prod`
+
+For production, create an untracked `.env` (or set equivalent hosting environment variables) containing at least `JWT_SECRET`, `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSL_CA_FILE`, `CLIENT_ORIGIN`, `APP_BASE_URL`, and `HEALTHCHECK_TOKEN`. The production profile enables verified database TLS, disables API docs and self-service role switching, and causes startup to fail if the required security settings are missing.
+
+Before a production launch, run `npm run migrate:security` to apply and record migrations 005 through 007, configure a verified Resend sender and API key, then set `ACCOUNT_SECURITY_SCHEMA_VERSION=7`. This enables verified-email sign-in, one-time password-reset tokens, server-side session revocation, security audit records, concurrency-safe invitation quotas, and failed-login lockouts. Follow the complete [post-deployment security checklist](docs/POST_DEPLOYMENT_CHECKLIST.md) before accepting public traffic.
 
 For a full demo catalog, run `npm run seed:demo`. This safely adds eight sample venues and eight services, a demo host with six upcoming events and booking examples, matching availability slots, a demo invitee with invitations, and sample notifications. It does not change the schema and can be run again safely.
 
@@ -42,8 +53,10 @@ Health check: `GET http://localhost:5000/api/health`
 
 Hosts can use **Invite guests** in the workspace sidebar to save invitations by email. Registered invitees receive an in-app update; unregistered invitees can be reached by sharing the personalized poster. Email delivery is available when `RESEND_API_KEY` and `INVITATION_FROM_EMAIL` are configured. Set `APP_BASE_URL` to the public Gather URL before enabling email delivery. Per-invite delivery results appear in the host guest list.
 
+Public venue and offering searches use a shared in-memory cache for 30 seconds (`MARKETPLACE_CACHE_TTL_MS`, up to `MARKETPLACE_CACHE_MAX_ENTRIES`). The cache is cleared after listing, availability, and booking changes. Account, event, booking, invitation, budget, notification, and vendor-workspace responses are never shared through this cache.
+
 ## 3. Authentication
-Register: `POST /api/auth/register` (creates the account and returns a JWT)
+Register: `POST /api/auth/register` (creates the account; production requires email verification before sign-in)
 ```json
 {"name":"Test Host","email":"host@example.com","password":"StrongPass123!","role":"HOST","age":25,"phone":"+1 555 123 4567","city":"Amravati"}
 ```
@@ -51,8 +64,7 @@ Login: `POST /api/auth/login`
 ```json
 {"email":"host@example.com","password":"StrongPass123!"}
 ```
-Registration and login both return a token. The Gather app stores it for the session and sends it automatically. For manual API calls, add this header to protected requests:
-`Authorization: Bearer YOUR_TOKEN`
+Registration and login establish an `HttpOnly`, `Secure` (in production), `SameSite=Strict` session cookie. The browser app does not store access tokens in web storage. In non-production environments, responses also include a bearer token to support local API testing; production clients must use the session cookie.
 
 Roles: `HOST`, `VENDOR`, `INVITEE`.
 
@@ -64,7 +76,7 @@ Vendor registration creates the `app_user` record. The vendor profile is created
 
 | Method | Endpoint | Access | Purpose |
 |---|---|---|---|
-| GET | `/api/health` | Public | Check API and database |
+| GET | `/api/health` | Health token in production | Check API and database |
 | POST | `/api/auth/register` | Public | Register account |
 | POST | `/api/auth/login` | Public | Login and get JWT |
 | GET/PATCH | `/api/auth/profile` | Authenticated | Update profile and invitee contact-sharing preference |
@@ -98,7 +110,7 @@ Vendor registration creates the `app_user` record. The vendor profile is created
 | PATCH | `/api/notifications/:id/read` | Authenticated user | Mark notification read |
 
 ## 5. Example: create event
-`POST /api/events`, header `Authorization: Bearer YOUR_TOKEN`, body:
+`POST /api/events`, with an authenticated session cookie (or an API-client bearer token), body:
 ```json
 {
   "name": "College Tech Fest",
@@ -119,5 +131,5 @@ Vendor registration creates the `app_user` record. The vendor profile is created
 - Vendor availability uses `availability_slot.start_datetime` / `end_datetime`. Search checks date/time slots when supplied; confirmation also checks availability, capacity, blocked times, and conflicting confirmed bookings in the database procedure/trigger.
 - Confirmed bookings cannot be rescheduled through the API. Cancel and create a new request instead; pending requests can be updated by the event host.
 - Do not expose passwords, password hashes, JWT secrets, or database credentials in API responses.
-- For production, add rate limiting, email verification, and secure deployment settings. The repository includes unit tests; add database-backed integration and browser tests before release. Review cancellation policy and ensure your stored procedures/triggers cover all booking concurrency cases.
-- CORS is restricted to `CLIENT_ORIGIN`; update it for your React app's URL.
+- Production hardening is built in: security headers, a strict CSP, request-size limits, origin-restricted CORS, rate limits, cookie sessions, CSRF origin checks, and disabled API docs. Set `NODE_ENV=production`, an HTTPS `CLIENT_ORIGIN`, `DB_SSL=true`, a non-root database user/password, a strong `JWT_SECRET`, and a private `HEALTHCHECK_TOKEN`. Terminate TLS at the load balancer or reverse proxy and set `TRUST_PROXY=true` only when that proxy is trusted. The built-in limiter is process-local; deploy a shared rate-limit store at the gateway when running more than one application instance.
+- Do not run demo seeding or use demo passwords in production. Configure an email-verification, password-recovery, audit-log, monitoring, backup, and incident-response service before public launch. Review cancellation policy and ensure your stored procedures/triggers cover all booking concurrency cases.

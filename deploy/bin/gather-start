@@ -1,0 +1,27 @@
+#!/bin/bash
+# Loads secrets from AWS into this process's environment only (never written to disk), then starts the app.
+# Database credentials: Secrets Manager. App secrets: SSM Parameter Store SecureString (standard tier, no charge).
+set -euo pipefail
+REGION="${AWS_REGION:-ap-southeast-2}"
+PREFIX="${GATHER_PARAMETER_PREFIX:-/gather/production}"
+
+secret_field() {
+  # Secrets may be JSON ({"username":..,"password":..}) or a bare password string.
+  aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text |
+    node -e 'const s=require("fs").readFileSync(0,"utf8").trim();let v;try{v=JSON.parse(s)[process.argv[1]]}catch{v=process.argv[1]==="password"?s:undefined}process.stdout.write(v==null?"":String(v))' "$2"
+}
+parameter() { aws ssm get-parameter --region "$REGION" --name "$PREFIX/$1" --with-decryption --query Parameter.Value --output text; }
+
+DB_USER="$(secret_field gather/production/database username)"
+export DB_USER="${DB_USER:-gather_app}"
+export DB_PASSWORD="$(secret_field gather/production/database password)"
+export JWT_SECRET="$(parameter jwt-secret)"
+export HEALTHCHECK_TOKEN="$(parameter healthcheck-token)"
+# Email: SMTP (e.g. Gmail app password) when SMTP_HOST is set in gather.env, otherwise Resend. Only the one in use must exist.
+if [[ -n "${SMTP_HOST:-}" ]]; then
+  export SMTP_PASSWORD="$(parameter smtp-password)"
+else
+  export RESEND_API_KEY="$(parameter resend-api-key)"
+fi
+
+exec /usr/bin/node scripts/start.js --env=production

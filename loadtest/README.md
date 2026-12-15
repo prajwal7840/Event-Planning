@@ -81,6 +81,36 @@ Every run provisions `eventplanningdb_loadtest` (schema-only copy via `mysqldump
 
 When the machine is CPU-saturated the report says so and, if the API itself was not busy, attributes the limit to the machine/load generator instead of the application.
 
+## Scaling, load balancing and the breakpoint
+
+Environment **`managed-fleet`** runs several copies of the Gather API behind a load balancer, on one throw-away database (`loadtest/scale/`):
+
+```
+ k6 ──► load balancer :5062 ──► server-1 .. server-N   (each: node -r probe-preload.js server.js)
+              ▲                      │ one shared MySQL database; logins are stateless JWTs, so no sticky sessions
+   fleet process (autoscaler + admin API :5063) ◄── test worker
+```
+
+* **Load** of a server = how busy its single Node.js thread was (event-loop utilization, 0-100%), read from each server's probe every second. 100% means that server cannot take more work without queueing.
+* **Scale out** (default): when the *average* load of the serving servers is **≥ 80% for 2 consecutive seconds** (`scale.targetLoadPct`, `scale.sustainSeconds`) and fewer than `scale.maxInstances` servers exist, a new server is started and joins the balancer as soon as its health check passes (about 0.7 s on this machine). No second server is requested while one is still starting.
+* **Scale in:** average load below 30% for 30 s with more than the minimum running: the least-loaded server is drained (no new requests, in-flight ones finish, then it stops). A crashed server is replaced up to the minimum.
+* **Load balancer** (`scale/balancer.js`): least-connections, active health checks plus ejection after connection failures, **safe retry** of GET/HEAD/OPTIONS on another server, **never** retries writes, `X-Served-By` header on every response.
+* Autoscaling is switched on at the moment the test traffic starts (not during test-data seeding), so a run starts from the minimum fleet.
+* Servers are processes on **one machine** sharing **one database** with the load generator: results show the benefit of more processes, not of more hardware. If the database or the machine becomes the limit, extra servers stop helping, and the report says what limited the run.
+
+**Breakpoint** (`breakpoint.enabled`): use one long steady ramp-up. Every second the worker judges the last 5 s: it *breaches* when p95 is above `p95Ms` or errors above `errorRatePct` (with enough requests). The breakpoint is declared when a breach holds for `sustainSeconds` (default 10) and is reported at the user count when the breach began; the **last healthy level** is the capacity you can promise. The first `graceSeconds` (20) are not judged because every user logs in at once. With `stopAfterBreach` the run ends once the breakpoint is confirmed.
+
+```powershell
+npm run loadtest:scale                      # fleet only: validates autoscaling and balancing; 2-minute ramp, up to 5 minutes, CPU stop at 80%
+npm run loadtest:compare                    # one server versus fleet breakpoint comparison
+node loadtest/scale-compare.js --confirm managed-fleet --max-vus 600 --ramp 120 --total-duration 300 --cpu-limit 80 --cpu-hold 1 --servers 4 --target-load 80
+node loadtest/scale-compare.js --confirm managed-fleet --skip-single    # only the autoscaling run, retaining breakpoint analysis
+```
+
+`npm run loadtest:scale` is the normal autoscaler verification. It runs only the server fleet, leaves breakpoint analysis off, starts at one server, and records scale-out, balancing and resource results in that run's `report.html`. It stops when the whole-machine CPU reaches 80% for one sample or when its five-minute maximum ends. The machine reading includes the API, MySQL and k6 load generator. `npm run loadtest:compare` remains available when a one-server breakpoint comparison is needed.
+
+In the dashboard choose the **server fleet** environment and use the *Scaling and load balancing* and *Find the breakpoint* cards; the live view shows servers, per-server load and scale events, and reports gain a *Breakpoint* and a *Scaling and load balancing* section.
+
 ## Reports and history
 
 Each run stores config, seed, summary and time series. From the dashboard (Reports & history) or the API: on-screen report, **HTML**, **PDF** (rendered with local Chrome), **JSON**, and **CSV** (summary, endpoints, scenarios, time series). `Repeat` reloads the exact configuration and seed.

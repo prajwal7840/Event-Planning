@@ -7,12 +7,54 @@ class ApplicationRepository {
   getConnection() { return this.pool.getConnection(); }
 
   async findUserByEmail(email) {
-    const [rows] = await this.pool.execute('SELECT user_id, name, email, password_hash, role FROM app_user WHERE email = ? LIMIT 1', [email]);
+    const [rows] = await this.pool.execute('SELECT user_id, name, email, password_hash, role, email_verified_at, failed_login_count, locked_until FROM app_user WHERE email = ? LIMIT 1', [email]);
     return rows[0] || null;
   }
   async findUserById(userId) {
-    const [rows] = await this.pool.execute('SELECT user_id, name, email, role FROM app_user WHERE user_id = ? LIMIT 1', [userId]);
+    const [rows] = await this.pool.execute('SELECT user_id, name, email, role, email_verified_at FROM app_user WHERE user_id = ? LIMIT 1', [userId]);
     return rows[0] || null;
+  }
+  async createSession(sessionId, userId, expiresAt) {
+    await this.pool.execute('INSERT INTO auth_session (session_id, user_id, expires_at) VALUES (?, ?, ?)', [sessionId, userId, expiresAt]);
+  }
+  async isSessionActive(sessionId, userId) {
+    const [rows] = await this.pool.execute(`SELECT session_id FROM auth_session
+      WHERE session_id = ? AND user_id = ? AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP`, [sessionId, userId]);
+    if (rows.length) await this.pool.execute('UPDATE auth_session SET last_seen_at = CURRENT_TIMESTAMP WHERE session_id = ?', [sessionId]);
+    return rows.length > 0;
+  }
+  async revokeSession(sessionId, userId) {
+    await this.pool.execute('UPDATE auth_session SET revoked_at = CURRENT_TIMESTAMP WHERE session_id = ? AND user_id = ? AND revoked_at IS NULL', [sessionId, userId]);
+  }
+  async revokeAllSessions(userId) {
+    await this.pool.execute('UPDATE auth_session SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL', [userId]);
+  }
+  async createAccountToken(userId, hash, type, expiresAt) {
+    await this.pool.execute('UPDATE account_token SET used_at = CURRENT_TIMESTAMP WHERE user_id = ? AND token_type = ? AND used_at IS NULL', [userId, type]);
+    await this.pool.execute('INSERT INTO account_token (user_id, token_hash, token_type, expires_at) VALUES (?, ?, ?, ?)', [userId, hash, type, expiresAt]);
+  }
+  async consumeAccountToken(hash, type) {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.execute(`SELECT token_id, user_id FROM account_token
+        WHERE token_hash = ? AND token_type = ? AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP FOR UPDATE`, [hash, type]);
+      if (!rows.length) { await conn.rollback(); return null; }
+      await conn.execute('UPDATE account_token SET used_at = CURRENT_TIMESTAMP WHERE token_id = ?', [rows[0].token_id]);
+      await conn.commit(); return rows[0].user_id;
+    } catch (error) { await conn.rollback(); throw error; }
+    finally { conn.release(); }
+  }
+  async markEmailVerified(userId) { await this.pool.execute('UPDATE app_user SET email_verified_at = CURRENT_TIMESTAMP WHERE user_id = ?', [userId]); }
+  async changePassword(userId, passwordHash) { await this.pool.execute('UPDATE app_user SET password_hash = ?, password_changed_at = CURRENT_TIMESTAMP WHERE user_id = ?', [passwordHash, userId]); }
+  async recordFailedLogin(userId, failureLimit = 5, lockoutMinutes = 15) {
+    await this.pool.execute(`UPDATE app_user SET failed_login_count = failed_login_count + 1,
+      locked_until = CASE WHEN failed_login_count + 1 >= ? THEN DATE_ADD(CURRENT_TIMESTAMP, INTERVAL ? MINUTE) ELSE locked_until END
+      WHERE user_id = ?`, [failureLimit, lockoutMinutes, userId]);
+  }
+  async clearFailedLogin(userId) { await this.pool.execute('UPDATE app_user SET failed_login_count = 0, locked_until = NULL WHERE user_id = ?', [userId]); }
+  async audit(userId, action, outcome, ipAddress = null, metadata = null) {
+    await this.pool.execute('INSERT INTO audit_log (user_id, action, outcome, ip_address, metadata) VALUES (?, ?, ?, ?, ?)', [userId || null, action, outcome, ipAddress, metadata ? JSON.stringify(metadata) : null]);
   }
   async listEventsFor(user) {
     let sql = 'SELECT event_id, host_id, name, event_type, event_date, start_time, duration_hours, attendee_count, budget, status FROM `event`';
@@ -210,14 +252,31 @@ class ApplicationRepository {
       ORDER BY FIELD(i.rsvp_status, 'PENDING', 'ACCEPTED', 'DECLINED'), i.invitee_name, i.invitee_email`, [eventId, hostId]);
     return rows;
   }
-  async createInvitations(eventId, invitees) {
+  async createInvitations(eventId, invitees, { hostId, dailyLimit = null } = {}) {
     const conn = await this.pool.getConnection();
     try {
       await conn.beginTransaction(); const created = [];
+      // Lock any existing rows before deciding which addresses are new. This
+      // makes repeated requests idempotent and prevents duplicate email sends.
+      const pending = [];
       for (const invitee of invitees) {
+        const [existing] = await conn.execute(`SELECT invitation_id, invitee_user_id, delivery_status
+          FROM invitation WHERE event_id = ? AND invitee_email = ? FOR UPDATE`, [eventId, invitee.email]);
+        if (existing.length) {
+          created.push({ email: invitee.email, invitation_id: existing[0].invitation_id, delivery_status: existing[0].delivery_status || 'MANUAL_SHARE', shouldDeliver: false });
+        } else pending.push(invitee);
+      }
+      if (dailyLimit != null && pending.length) {
+        await conn.execute('INSERT IGNORE INTO invitation_send_quota (host_id, quota_date, send_count) VALUES (?, CURRENT_DATE, 0)', [hostId]);
+        const [rows] = await conn.execute('SELECT send_count FROM invitation_send_quota WHERE host_id = ? AND quota_date = CURRENT_DATE FOR UPDATE', [hostId]);
+        const used = Number(rows[0]?.send_count || 0);
+        if (used + pending.length > dailyLimit) { await conn.rollback(); return { quotaExceeded: true, invitations: [] }; }
+        await conn.execute('UPDATE invitation_send_quota SET send_count = send_count + ? WHERE host_id = ? AND quota_date = CURRENT_DATE', [pending.length, hostId]);
+      }
+      for (const invitee of pending) {
         const [users] = await conn.execute('SELECT user_id FROM app_user WHERE email = ? LIMIT 1', [invitee.email]);
         const [result] = await conn.execute(`INSERT INTO invitation (event_id, invitee_user_id, invitee_name, invitee_email)
-          VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE invitee_name = VALUES(invitee_name)`,
+          VALUES (?, ?, ?, ?)`,
           [eventId, users.length ? users[0].user_id : null, invitee.name || null, invitee.email]);
         if (users.length) {
           const [[event]] = await conn.execute('SELECT name FROM `event` WHERE event_id = ?', [eventId]);
@@ -225,11 +284,17 @@ class ApplicationRepository {
             [users[0].user_id, `You have been invited to ${event.name}.`, 'INVITATION_RECEIVED']);
         }
         const [saved] = await conn.execute('SELECT invitation_id FROM invitation WHERE event_id = ? AND invitee_email = ? LIMIT 1', [eventId, invitee.email]);
-        created.push({ email: invitee.email, invitation_id: saved[0]?.invitation_id || result.insertId || null, delivery_status: users.length ? 'IN_APP' : 'MANUAL_SHARE' });
+        created.push({ email: invitee.email, invitation_id: saved[0]?.invitation_id || result.insertId || null, delivery_status: users.length ? 'IN_APP' : 'MANUAL_SHARE', shouldDeliver: true });
       }
       await conn.commit(); return created;
     } catch (error) { await conn.rollback(); throw error; }
     finally { conn.release(); }
+  }
+  async countRecentInvitationsForHost(userId, hours = 24) {
+    const [rows] = await this.pool.execute(`SELECT COUNT(*) AS total FROM invitation i
+      JOIN \`event\` e ON e.event_id = i.event_id
+      WHERE e.host_id = ? AND i.sent_at >= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL ? HOUR)`, [userId, Number(hours)]);
+    return Number(rows[0]?.total || 0);
   }
   async updateRsvp(id, user, status) {
     const [result] = await this.pool.execute(`UPDATE invitation SET rsvp_status = ?, responded_at = CURRENT_TIMESTAMP
